@@ -100,7 +100,7 @@ func New(target string, conn Connector) *InitD {
 		run:        run.New(),
 		connection: conn,
 
-		binary: "/etc/init.d/",
+		binary: "/etc/init.d",
 		target: target,
 	}
 
