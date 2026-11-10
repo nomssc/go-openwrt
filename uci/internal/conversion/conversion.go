@@ -2,16 +2,9 @@ package conversion
 
 import (
 	"bytes"
-	"errors"
 	"github.com/nomssc/go-openwrt/uci/internal/models"
 	"github.com/nomssc/go-openwrt/uci/internal/validation"
 	"strings"
-)
-
-var (
-	ErrConversionForbidData = errors.New("conversion: forbid data")
-
-	ErrConversionRejectedInvalidData = errors.New("conversion: rejected invalid data")
 )
 
 func parseLine(s string) ([]string, string) {

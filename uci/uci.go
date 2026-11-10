@@ -9,7 +9,6 @@ package uci
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/nomssc/go-openwrt/internal/connection"
 	"github.com/nomssc/go-openwrt/uci/internal/conversion"
@@ -17,19 +16,6 @@ import (
 	"github.com/nomssc/go-openwrt/uci/internal/run"
 	"github.com/nomssc/go-openwrt/uci/internal/validation"
 	"strings"
-)
-
-var (
-	ErrForbidPath  = errors.New("uci: forbid path")
-	ErrForbidType  = errors.New("uci: forbid type")
-	ErrForbidValue = errors.New("uci: forbid value")
-
-	ErrFailedRunning    = errors.New("uci: failed running")
-	ErrFailedConnecting = errors.New("uci: failed connecting")
-	ErrFailedConverting = errors.New("uci: failed converting")
-
-	ErrInvalidConnection = errors.New("uci: passing invalid connection produced a panic")
-	ErrInvalidTarget     = errors.New("uci: passing invalid target produced a panic")
 )
 
 type Runner interface {
@@ -98,31 +84,31 @@ type Converter interface {
 }
 
 type Option struct {
-	*models.Option
+	o *models.Option
 }
 
 func (o *Option) Name() string {
-	return o.Option.Name()
+	return o.o.Name()
 }
 
 func (o *Option) Count() int {
-	return o.Option.Count()
+	return o.o.Count()
 }
 
 type Component struct {
-	*models.Component
+	c *models.Component
 }
 
 func (c *Component) Name() string {
-	return c.Component.Name()
+	return c.c.Name()
 }
 
 func (c *Component) Count() int {
-	return c.Component.Count()
+	return c.c.Count()
 }
 
 func (c *Component) Options() []Option {
-	models := c.Component.Options()
+	models := c.c.Options()
 
 	ops := make([]Option, len(models))
 
@@ -134,11 +120,11 @@ func (c *Component) Options() []Option {
 }
 
 type Poly struct {
-	*models.Poly
+	p *models.Poly
 }
 
 func (p *Poly) All() ([]Component, bool) {
-	models, ok := p.Poly.All()
+	models, ok := p.p.All()
 	if !ok {
 		return nil, false
 	}
@@ -153,7 +139,7 @@ func (p *Poly) All() ([]Component, bool) {
 }
 
 func (p *Poly) View(component string) (Component, bool) {
-	model, ok := p.Poly.View(component)
+	model, ok := p.p.View(component)
 	if !ok {
 		return Component{}, false
 	}
@@ -162,7 +148,7 @@ func (p *Poly) View(component string) (Component, bool) {
 }
 
 func (p *Poly) OfKind(ctype string) ([]Component, bool) {
-	models, ok := p.Poly.OfKind(ctype)
+	models, ok := p.p.OfKind(ctype)
 	if !ok {
 		return nil, false
 	}
@@ -439,7 +425,7 @@ func (u *UCI) ShowContext(ctx context.Context) (*Poly, error) {
 		return nil, fmt.Errorf("%w. %w", ErrFailedConverting, err)
 	}
 
-	return &Poly{p}, nil
+	return &Poly{p: p}, nil
 }
 
 func (u *UCI) GetContext(ctx context.Context, component, option string) ([]string, error) {
