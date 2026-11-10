@@ -34,19 +34,19 @@ func NewConnectionDefault() *ConnectionDefault {
 }
 
 func (c *ConnectionDefault) Credentials() ([]string, error) {
-	return c.Credentials()
+	return c.c.Credentials()
 }
 
 func (c *ConnectionDefault) BuildRemote(arguments ...string) ([]string, error) {
-	return c.BuildRemote(arguments...)
+	return c.c.BuildRemote(arguments...)
 }
 
 func (c *ConnectionDefault) Sanitize(value string) (string, error) {
-	return c.Sanitize(value)
+	return c.c.Sanitize(value)
 }
 
 func (c *ConnectionDefault) Delimit() string {
-	return c.Delimit()
+	return c.c.Delimit()
 }
 
 type ConnectionSSH struct {
@@ -58,19 +58,19 @@ func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH
 }
 
 func (c *ConnectionSSH) Credentials() ([]string, error) {
-	return c.Credentials()
+	return c.c.Credentials()
 }
 
 func (c *ConnectionSSH) BuildRemote(arguments ...string) ([]string, error) {
-	return c.BuildRemote(arguments...)
+	return c.c.BuildRemote(arguments...)
 }
 
 func (c *ConnectionSSH) Sanitize(value string) (string, error) {
-	return c.Sanitize(value)
+	return c.c.Sanitize(value)
 }
 
 func (c *ConnectionSSH) Delimit() string {
-	return c.Delimit()
+	return c.c.Delimit()
 }
 
 type InitD struct {
