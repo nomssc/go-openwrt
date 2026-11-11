@@ -3,8 +3,13 @@ package execution
 import "errors"
 
 var (
-	ErrExecutionForbidCommand   = errors.New("execution: forbid command")
-	ErrExecutionForbidArguments = errors.New("execution: forbid arguments")
-
-	ErrExecutionUnexpectedOutcome = errors.New("execution: unexpected outcome")
+	ErrForbidCommand   = errors.New("execution: forbid command")
+	ErrForbidArguments = errors.New("execution: forbid arguments")
 )
+
+var (
+	ErrRejectedNotExistingPath  = errors.New("execution: rejected not existing path")
+	ErrRejectedFaultyConnection = errors.New("execution: rejected faulty connection")
+)
+
+var ErrUnexpectedOutcome = errors.New("execution: unexpected outcome")

@@ -15,23 +15,23 @@ func Test_RunContext_Unit(t *testing.T) {
 		wantErr   error
 	}{
 		// Invalid: command
-		{name: "empty command", command: "", arguments: []string{"show"}, wantErr: ErrExecutionForbidCommand},
-		{name: "single space command", command: " ", arguments: []string{"show"}, wantErr: ErrExecutionForbidCommand},
-		{name: "whitespace command", command: " \t\n", arguments: []string{"show"}, wantErr: ErrExecutionForbidCommand},
-		{name: "empty command without arguments", command: "", arguments: nil, wantErr: ErrExecutionForbidCommand},
-		{name: "command is checked before arguments", command: " ", arguments: []string{}, wantErr: ErrExecutionForbidCommand},
+		{name: "empty command", command: "", arguments: []string{"show"}, wantErr: ErrForbidCommand},
+		{name: "single space command", command: " ", arguments: []string{"show"}, wantErr: ErrForbidCommand},
+		{name: "whitespace command", command: " \t\n", arguments: []string{"show"}, wantErr: ErrForbidCommand},
+		{name: "empty command without arguments", command: "", arguments: nil, wantErr: ErrForbidCommand},
+		{name: "command is checked before arguments", command: " ", arguments: []string{}, wantErr: ErrForbidCommand},
 
 		// Invalid: arguments
-		{name: "nil arguments", command: "uci", arguments: nil, wantErr: ErrExecutionForbidArguments},
-		{name: "empty arguments", command: "uci", arguments: []string{}, wantErr: ErrExecutionForbidArguments},
-		{name: "missing binary is not reached without arguments", command: "/nonexistent/binary", arguments: nil, wantErr: ErrExecutionForbidArguments},
+		{name: "nil arguments", command: "uci", arguments: nil, wantErr: ErrForbidArguments},
+		{name: "empty arguments", command: "uci", arguments: []string{}, wantErr: ErrForbidArguments},
+		{name: "missing binary is not reached without arguments", command: "/nonexistent/binary", arguments: nil, wantErr: ErrForbidArguments},
 	}
 
 	e := &Execution{}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _, err := e.RunContext(context.Background(), tt.command, tt.arguments...)
+			got, err := e.RunContext(context.Background(), tt.command, tt.arguments...)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, "", got)
