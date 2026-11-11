@@ -184,9 +184,15 @@ func New(target string, conn Connector, c Config) *UCI {
 		panic(ErrInvalidConnection)
 	}
 
-	switch conn.(type) {
+	switch c := conn.(type) {
 	case *ConnectionDefault:
+		if c == nil {
+			panic(ErrInvalidConnection)
+		}
 	case *ConnectionSSH:
+		if c == nil {
+			panic(ErrInvalidConnection)
+		}
 	default:
 		panic(ErrInvalidConnection)
 	}
