@@ -39,10 +39,10 @@ func (e *Execution) RunContext(ctx context.Context, command string, arguments ..
 			switch {
 			case exit.ExitCode() == 255:
 				return "", fmt.Errorf("%w. %w. %w", ErrRejectedFaultyConnection, e, exit.Error())
-			default:
-				return "", fmt.Errorf("%w. %w. %w", ErrUnexpectedOutcome, e, exit.Error())
 			}
 		}
+
+		return "", fmt.Errorf("%w. %w. %w", ErrUnexpectedOutcome, e, exit.Error())
 	}
 
 	out := stdout.String()
