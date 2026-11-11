@@ -83,6 +83,10 @@ type InitD struct {
 }
 
 func New(target string, conn Connector) *InitD {
+	if conn == nil {
+		panic(ErrInvalidConnection)
+	}
+
 	switch conn.(type) {
 	case *ConnectionDefault:
 	case *ConnectionSSH:
@@ -90,10 +94,7 @@ func New(target string, conn Connector) *InitD {
 		panic(ErrInvalidConnection)
 	}
 
-	switch {
-	case conn == nil:
-		panic(ErrInvalidConnection)
-	case strings.TrimSpace(target) == "":
+	if strings.TrimSpace(target) == "" {
 		panic(ErrInvalidTarget)
 	}
 
