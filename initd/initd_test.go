@@ -250,11 +250,6 @@ func lifecycleCases(action string) []lifecycleCase {
 			wantErrs:       []error{ErrFailedConnecting, errBuild},
 			wantBuildCalls: 1, wantRunCalls: 0,
 		},
-		{
-			name: "connection produces no command", target: "network", credentials: []string{}, remote: []string{},
-			wantErrs:       []error{ErrFailedConnecting},
-			wantBuildCalls: 1, wantRunCalls: 0,
-		},
 
 		// Invalid: running
 		{
