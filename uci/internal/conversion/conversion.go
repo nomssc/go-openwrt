@@ -69,12 +69,10 @@ func sanitizeValue(s string) string {
 	return s
 }
 
-type Conversion struct {
-	trustMode bool
-}
+type Conversion struct{}
 
-func New(trustMode bool) *Conversion {
-	return &Conversion{trustMode: trustMode}
+func New() *Conversion {
+	return &Conversion{}
 }
 
 func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
@@ -100,7 +98,7 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 			return nil, ErrRejectedInvalidData
 		}
 
-		if !c.trustMode && (!helpers.IsValidPath(path) || !validation.IsAlphanumericWord(value)) {
+		if !helpers.IsValidPath(path) || !validation.IsAlphanumericWord(value) {
 			return nil, ErrRejectedInvalidData
 		}
 		if len(path) != 2 {
@@ -124,7 +122,7 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 				return nil, ErrRejectedInvalidData
 			}
 
-			if !c.trustMode && !helpers.IsValidPath(path) {
+			if !helpers.IsValidPath(path) {
 				return nil, ErrRejectedInvalidData
 			}
 			if len(path) != 3 {
@@ -192,7 +190,7 @@ func (c *Conversion) ToType(raw string) ([]string, error) {
 		return nil, ErrForbidData
 	}
 
-	if !c.trustMode && !validation.IsAlphanumericWord(lines[0]) {
+	if !validation.IsAlphanumericWord(lines[0]) {
 		return nil, ErrRejectedInvalidData
 	}
 

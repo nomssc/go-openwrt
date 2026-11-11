@@ -131,7 +131,6 @@ func Test_parseLine_Unit(t *testing.T) {
 func Test_ToType_Unit(t *testing.T) {
 	tests := []struct {
 		name    string
-		trust   bool
 		in      string
 		want    []string
 		wantErr error
@@ -141,15 +140,11 @@ func Test_ToType_Unit(t *testing.T) {
 		{name: "with underscore", in: "wan_6", want: []string{"wan_6"}},
 		{name: "digits only", in: "123", want: []string{"123"}},
 		{name: "surrounding whitespace", in: "  interface\n", want: []string{"interface"}},
-		{name: "trust mode accepts dash", trust: true, in: "inter-face", want: []string{"inter-face"}},
-		{name: "trust mode accepts space", trust: true, in: "inter face", want: []string{"inter face"}},
 
 		// Forbidden data
 		{name: "empty", in: "", wantErr: ErrForbidData},
 		{name: "only whitespace", in: "  \n\t ", wantErr: ErrForbidData},
-		{name: "empty in trust mode", trust: true, in: "", wantErr: ErrForbidData},
 		{name: "two lines", in: "a\nb", wantErr: ErrForbidData},
-		{name: "two lines in trust mode", trust: true, in: "a\nb", wantErr: ErrForbidData},
 		{name: "two lines with blank between", in: "a\n\nb", wantErr: ErrForbidData},
 
 		// Rejected data
@@ -162,7 +157,7 @@ func Test_ToType_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &Conversion{trustMode: tt.trust}
+			c := &Conversion{}
 
 			got, err := c.ToType(tt.in)
 
@@ -234,7 +229,6 @@ func Test_ToValues_Unit(t *testing.T) {
 func Test_ToPoly_Unit(t *testing.T) {
 	tests := []struct {
 		name      string
-		trust     bool
 		in        string
 		wantM     map[string]map[string][]string
 		wantKinds map[string][]string
@@ -411,20 +405,6 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"interface": {"wan"},
 			},
 		},
-		{
-			name:  "trust mode skips name validation",
-			trust: true,
-			in: testLines(
-				"net-work.la-n=inter face",
-				"net-work.la-n.pr-oto='stat ic'",
-			),
-			wantM: map[string]map[string][]string{
-				"la-n": {"pr-oto": {"stat ic"}},
-			},
-			wantKinds: map[string][]string{
-				"inter face": {"la-n"},
-			},
-		},
 
 		// Forbidden data
 		{name: "empty", in: "", wantErr: ErrForbidData},
@@ -437,19 +417,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 			wantErr: ErrRejectedInvalidData,
 		},
 		{
-			name:    "header without equals sign in trust mode",
-			trust:   true,
-			in:      "network.lan",
-			wantErr: ErrRejectedInvalidData,
-		},
-		{
 			name:    "bare equals sign",
-			in:      "=",
-			wantErr: ErrRejectedInvalidData,
-		},
-		{
-			name:    "bare equals sign in trust mode",
-			trust:   true,
 			in:      "=",
 			wantErr: ErrRejectedInvalidData,
 		},
@@ -459,23 +427,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 			wantErr: ErrRejectedInvalidData,
 		},
 		{
-			name:    "option without equals sign in trust mode",
-			trust:   true,
-			in:      testLines("network.lan=interface", "network.lan.proto"),
-			wantErr: ErrRejectedInvalidData,
-		},
-		{
 			name: "second header without equals sign",
-			in: testLines(
-				"network.lan=interface",
-				"network.lan.proto='static'",
-				"network.wan",
-			),
-			wantErr: ErrRejectedInvalidData,
-		},
-		{
-			name:  "second header without equals sign in trust mode",
-			trust: true,
 			in: testLines(
 				"network.lan=interface",
 				"network.lan.proto='static'",
@@ -506,12 +458,6 @@ func Test_ToPoly_Unit(t *testing.T) {
 		},
 		{
 			name:    "first line is an option",
-			in:      "network.lan.proto='static'",
-			wantErr: ErrRejectedInvalidData,
-		},
-		{
-			name:    "first line is an option in trust mode",
-			trust:   true,
 			in:      "network.lan.proto='static'",
 			wantErr: ErrRejectedInvalidData,
 		},
@@ -563,15 +509,6 @@ func Test_ToPoly_Unit(t *testing.T) {
 		},
 		{
 			name: "four part option path",
-			in: testLines(
-				"network.lan=interface",
-				"network.lan.proto.extra='static'",
-			),
-			wantErr: ErrRejectedInvalidData,
-		},
-		{
-			name:  "four part option path in trust mode",
-			trust: true,
 			in: testLines(
 				"network.lan=interface",
 				"network.lan.proto.extra='static'",
@@ -634,7 +571,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &Conversion{trustMode: tt.trust}
+			c := &Conversion{}
 
 			got, err := c.ToPoly(tt.in)
 

@@ -134,7 +134,6 @@ func (p *Poly) OfKind(ctype string) ([]Component, bool) {
 
 type Config struct {
 	CommitAutomatically bool
-	TrustFiles          bool
 }
 
 type UCI struct {
@@ -175,7 +174,7 @@ func New(target string, conn Connector, c Config) *UCI {
 	uci := &UCI{
 		run:        run.New(execution.New()),
 		connection: conn,
-		conversion: conversion.New(c.TrustFiles),
+		conversion: conversion.New(),
 
 		autocommit: c.CommitAutomatically,
 

@@ -205,8 +205,6 @@ func Test_New_Unit(t *testing.T) {
 		{name: "ssh connection", target: "network", conn: sshConn},
 		{name: "target with underscore and digits", target: "my_cfg1", conn: defaultConn},
 		{name: "commit automatically", target: "network", conn: defaultConn, config: Config{CommitAutomatically: true}},
-		{name: "trust files", target: "network", conn: defaultConn, config: Config{TrustFiles: true}},
-		{name: "commit automatically and trust files", target: "network", conn: sshConn, config: Config{CommitAutomatically: true, TrustFiles: true}},
 
 		// Invalid: connection
 		{name: "nil connection", target: "network", conn: nil, wantPanic: ErrInvalidConnection},
@@ -238,7 +236,7 @@ func Test_New_Unit(t *testing.T) {
 			require.NotNil(t, got)
 			require.Equal(t, tt.conn, got.connection)
 			require.Equal(t, run.New(execution.New()), got.run)
-			require.Equal(t, conversion.New(tt.config.TrustFiles), got.conversion)
+			require.Equal(t, conversion.New(), got.conversion)
 			require.Equal(t, tt.config.CommitAutomatically, got.autocommit)
 			require.Equal(t, "uci", got.binary)
 			require.Equal(t, tt.target, got.target)
