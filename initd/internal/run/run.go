@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"github.com/nomssc/go-openwrt/internal/execution"
-	"strings"
 )
 
 var (
@@ -23,26 +22,17 @@ func New() *Run {
 }
 
 func (r *Run) RunContext(ctx context.Context, command string, arguments ...string) (string, error) {
-	stdout, stderr, err := r.e.RunContext(ctx, command, arguments...)
+	out, err := r.e.RunContext(ctx, command, arguments...)
 	if err != nil {
 		switch {
-		case errors.Is(err, execution.ErrExecutionForbidCommand) || errors.Is(err, execution.ErrExecutionForbidArguments):
+		case errors.Is(err, execution.ErrForbidCommand) || errors.Is(err, execution.ErrForbidArguments):
+			return "", err
+		case errors.Is(err, execution.ErrRejectedNotExistingPath) || errors.Is(err, execution.ErrRejectedFaultyConnection):
 			return "", err
 		default:
-			switch {
-			case strings.Contains(stderr, "uci: Entry not found"):
-				return "", ErrRunRejectedNotExistingPath
-			case strings.Contains(stderr, "uci: I/O error"):
-				return "", ErrRunRejectedOperation
-			case strings.Contains(stderr, "uci: Parse error"):
-				return "", ErrRunRejectedFileContents
-			case strings.Contains(stderr, "uci: Duplicate entry"):
-				return "", ErrRunRejectedDuplicate
-			default:
-				return "", err
-			}
+			return "", err
 		}
 	}
 
-	return stdout, nil
+	return out, nil
 }
