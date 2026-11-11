@@ -179,6 +179,10 @@ type UCI struct {
 }
 
 func New(target string, conn Connector, c Config) *UCI {
+	if conn == nil {
+		panic(ErrInvalidConnection)
+	}
+
 	switch conn.(type) {
 	case *ConnectionDefault:
 	case *ConnectionSSH:
@@ -187,8 +191,7 @@ func New(target string, conn Connector, c Config) *UCI {
 	}
 
 	switch {
-	case conn == nil:
-		panic(ErrInvalidConnection)
+
 	case !validation.IsValidPath([]string{target}):
 		panic(ErrInvalidTarget)
 	}
@@ -292,7 +295,7 @@ func (u *UCI) AddContext(ctx context.Context, ctype string) (string, error) {
 		return "", fmt.Errorf("%w. %w", ErrFailedConverting, err)
 	}
 	if len(v) == 0 {
-		return "", fmt.Errorf("%w. %w", ErrFailedConverting, err)
+		return "", ErrFailedConverting
 	}
 
 	if u.autocommit {
