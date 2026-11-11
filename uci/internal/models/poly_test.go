@@ -138,11 +138,10 @@ func Test_Poly_View_Unit(t *testing.T) {
 	}}
 
 	tests := []struct {
-		name      string
-		in        string
-		want      Component
-		wantOK    bool
-		wantEmpty bool
+		name   string
+		in     string
+		want   Component
+		wantOK bool
 	}{
 		// Valid
 		{name: "single option", in: "wan", want: comp("wan", opt("proto", "dhcp")), wantOK: true},
@@ -183,6 +182,17 @@ func Test_Poly_View_Unit(t *testing.T) {
 			require.Equal(t, tt.want, normalize([]Component{got})[0])
 		})
 	}
+
+	t.Run("built through Add", func(t *testing.T) {
+		p := NewPoly()
+
+		p.Add("lan", map[string][]string{"proto": {"static"}, "dns": {"a", "b"}})
+
+		got, ok := p.View("lan")
+
+		require.True(t, ok)
+		require.Equal(t, comp("lan", opt("dns", "a", "b"), opt("proto", "static")), normalize([]Component{got})[0])
+	})
 
 	t.Run("zero value poly", func(t *testing.T) {
 		got, ok := (&Poly{}).View("lan")
@@ -291,6 +301,23 @@ func Test_Poly_OfKind_Unit(t *testing.T) {
 		})
 	}
 
+	t.Run("built through Add and Index", func(t *testing.T) {
+		p := NewPoly()
+
+		p.Add("loopback", map[string][]string{"device": {"lo"}})
+		p.Add("lan", map[string][]string{"proto": {"static"}})
+		p.Index("interface", "loopback")
+		p.Index("interface", "lan")
+
+		got, ok := p.OfKind("interface")
+
+		require.True(t, ok)
+		require.Equal(t, []Component{
+			comp("loopback", opt("device", "lo")),
+			comp("lan", opt("proto", "static")),
+		}, normalize(got))
+	})
+
 	t.Run("zero value poly", func(t *testing.T) {
 		got, ok := (&Poly{}).OfKind("interface")
 
@@ -304,4 +331,506 @@ func Test_Poly_OfKind_Unit(t *testing.T) {
 		require.False(t, ok)
 		require.Nil(t, got)
 	})
+}
+
+func Test_NewPoly_Unit(t *testing.T) {
+	t.Run("starts empty", func(t *testing.T) {
+		p := NewPoly()
+
+		require.NotNil(t, p)
+		require.NotNil(t, p.M())
+		require.NotNil(t, p.Kinds())
+		require.Empty(t, p.M())
+		require.Empty(t, p.Kinds())
+		require.Equal(t, 0, p.LenM())
+		require.Equal(t, 0, p.LenKinds())
+	})
+
+	t.Run("has nothing to show", func(t *testing.T) {
+		p := NewPoly()
+
+		all, ok := p.All()
+		require.False(t, ok)
+		require.Nil(t, all)
+
+		view, ok := p.View("lan")
+		require.False(t, ok)
+		require.Equal(t, Component{}, view)
+
+		kind, ok := p.OfKind("interface")
+		require.False(t, ok)
+		require.Nil(t, kind)
+	})
+
+	t.Run("accepts additions right away", func(t *testing.T) {
+		p := NewPoly()
+
+		require.NotPanics(t, func() {
+			p.Add("lan", map[string][]string{"proto": {"static"}})
+			p.Index("interface", "lan")
+		})
+	})
+
+	t.Run("instances do not share state", func(t *testing.T) {
+		first, second := NewPoly(), NewPoly()
+
+		first.Add("lan", map[string][]string{"proto": {"static"}})
+		first.Index("interface", "lan")
+
+		require.Equal(t, 1, first.LenM())
+		require.Equal(t, 1, first.LenKinds())
+		require.Equal(t, 0, second.LenM())
+		require.Equal(t, 0, second.LenKinds())
+	})
+}
+
+func Test_Poly_Add_Unit(t *testing.T) {
+	type add struct {
+		component string
+		options   map[string][]string
+	}
+
+	tests := []struct {
+		name string
+		adds []add
+		want map[string]map[string][]string
+	}{
+		// Valid
+		{
+			name: "single component",
+			adds: []add{{"lan", map[string][]string{"proto": {"static"}}}},
+			want: map[string]map[string][]string{"lan": {"proto": {"static"}}},
+		},
+		{
+			name: "several options and values",
+			adds: []add{{"lan", map[string][]string{"proto": {"static"}, "dns": {"8.8.8.8", "8.8.4.4"}}}},
+			want: map[string]map[string][]string{"lan": {"proto": {"static"}, "dns": {"8.8.8.8", "8.8.4.4"}}},
+		},
+		{
+			name: "several components",
+			adds: []add{
+				{"lan", map[string][]string{"proto": {"static"}}},
+				{"wan", map[string][]string{"proto": {"dhcp"}}},
+				{"loopback", map[string][]string{"device": {"lo"}}},
+			},
+			want: map[string]map[string][]string{
+				"lan":      {"proto": {"static"}},
+				"wan":      {"proto": {"dhcp"}},
+				"loopback": {"device": {"lo"}},
+			},
+		},
+		{
+			name: "anonymous section",
+			adds: []add{{"@rule[0]", map[string][]string{"name": {"Allow-DHCP"}}}},
+			want: map[string]map[string][]string{"@rule[0]": {"name": {"Allow-DHCP"}}},
+		},
+		{
+			name: "adding the same component replaces it",
+			adds: []add{
+				{"lan", map[string][]string{"proto": {"static"}, "ipaddr": {"192.168.1.1"}}},
+				{"lan", map[string][]string{"proto": {"dhcp"}}},
+			},
+			want: map[string]map[string][]string{"lan": {"proto": {"dhcp"}}},
+		},
+		{
+			name: "adding the same component does not touch the others",
+			adds: []add{
+				{"lan", map[string][]string{"proto": {"static"}}},
+				{"wan", map[string][]string{"proto": {"dhcp"}}},
+				{"lan", map[string][]string{"proto": {"none"}}},
+			},
+			want: map[string]map[string][]string{
+				"lan": {"proto": {"none"}},
+				"wan": {"proto": {"dhcp"}},
+			},
+		},
+		{
+			name: "values are stored as they are",
+			adds: []add{{"lan", map[string][]string{"opt": {" padded ", "it's", ""}}}},
+			want: map[string]map[string][]string{"lan": {"opt": {" padded ", "it's", ""}}},
+		},
+		{
+			name: "empty options are stored",
+			adds: []add{{"lan", map[string][]string{}}},
+			want: map[string]map[string][]string{"lan": {}},
+		},
+		{
+			name: "nil options are stored",
+			adds: []add{{"lan", nil}},
+			want: map[string]map[string][]string{"lan": nil},
+		},
+		{
+			name: "empty component name is stored as it is",
+			adds: []add{{"", map[string][]string{"proto": {"static"}}}},
+			want: map[string]map[string][]string{"": {"proto": {"static"}}},
+		},
+
+		// Empty
+		{name: "nothing added", adds: nil, want: map[string]map[string][]string{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewPoly()
+
+			for _, a := range tt.adds {
+				p.Add(a.component, a.options)
+			}
+
+			require.Equal(t, tt.want, p.M())
+			require.Empty(t, p.Kinds())
+		})
+	}
+}
+
+func Test_Poly_Index_Unit(t *testing.T) {
+	type index struct {
+		kind      string
+		component string
+	}
+
+	tests := []struct {
+		name    string
+		indexes []index
+		want    map[string][]string
+	}{
+		// Valid
+		{
+			name:    "single component",
+			indexes: []index{{"interface", "lan"}},
+			want:    map[string][]string{"interface": {"lan"}},
+		},
+		{
+			name:    "several components of one kind keep their order",
+			indexes: []index{{"interface", "loopback"}, {"interface", "lan"}, {"interface", "wan"}},
+			want:    map[string][]string{"interface": {"loopback", "lan", "wan"}},
+		},
+		{
+			name:    "several kinds",
+			indexes: []index{{"interface", "lan"}, {"device", "br"}, {"rule", "@rule[0]"}},
+			want:    map[string][]string{"interface": {"lan"}, "device": {"br"}, "rule": {"@rule[0]"}},
+		},
+		{
+			name:    "kinds are filled independently",
+			indexes: []index{{"interface", "lan"}, {"device", "br"}, {"interface", "wan"}, {"device", "br2"}},
+			want:    map[string][]string{"interface": {"lan", "wan"}, "device": {"br", "br2"}},
+		},
+		{
+			name:    "same component under two kinds",
+			indexes: []index{{"interface", "lan"}, {"device", "lan"}},
+			want:    map[string][]string{"interface": {"lan"}, "device": {"lan"}},
+		},
+		{
+			name:    "a repeated component is listed again",
+			indexes: []index{{"interface", "lan"}, {"interface", "lan"}},
+			want:    map[string][]string{"interface": {"lan", "lan"}},
+		},
+		{
+			name:    "empty kind and component are stored as they are",
+			indexes: []index{{"", ""}},
+			want:    map[string][]string{"": {""}},
+		},
+
+		// Empty
+		{name: "nothing indexed", indexes: nil, want: map[string][]string{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewPoly()
+
+			for _, i := range tt.indexes {
+				p.Index(i.kind, i.component)
+			}
+
+			require.Equal(t, tt.want, p.Kinds())
+			require.Empty(t, p.M())
+		})
+	}
+}
+
+func Test_Poly_LenM_Unit(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func() *Poly
+		want  int
+	}{
+		// Valid
+		{
+			name: "single component",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "several components",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Add("wan", map[string][]string{"proto": {"dhcp"}})
+				p.Add("loopback", map[string][]string{"device": {"lo"}})
+
+				return p
+			},
+			want: 3,
+		},
+		{
+			name: "the same component is counted once",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Add("lan", map[string][]string{"proto": {"dhcp"}})
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "components without usable options are counted",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", nil)
+				p.Add("wan", map[string][]string{})
+				p.Add("vpn", map[string][]string{"": {"x"}})
+
+				return p
+			},
+			want: 3,
+		},
+		{
+			name: "indexes are not counted",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Index("interface", "lan")
+				p.Index("interface", "wan")
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "built from a literal",
+			build: func() *Poly {
+				return &Poly{m: map[string]map[string][]string{"a": nil, "b": nil}}
+			},
+			want: 2,
+		},
+
+		// Empty
+		{name: "new poly", build: NewPoly, want: 0},
+		{name: "zero value", build: func() *Poly { return &Poly{} }, want: 0},
+		{
+			name: "only indexes",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Index("interface", "lan")
+
+				return p
+			},
+			want: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.build().LenM())
+		})
+	}
+}
+
+func Test_Poly_LenKinds_Unit(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func() *Poly
+		want  int
+	}{
+		// Valid
+		{
+			name: "single kind",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Index("interface", "lan")
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "several kinds",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Index("interface", "lan")
+				p.Index("device", "br")
+				p.Index("rule", "@rule[0]")
+
+				return p
+			},
+			want: 3,
+		},
+		{
+			name: "kinds are counted, not components",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Index("interface", "loopback")
+				p.Index("interface", "lan")
+				p.Index("interface", "wan")
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "a repeated component is counted once",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Index("interface", "lan")
+				p.Index("interface", "lan")
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "components are not counted",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Add("wan", map[string][]string{"proto": {"dhcp"}})
+				p.Index("interface", "lan")
+
+				return p
+			},
+			want: 1,
+		},
+		{
+			name: "built from a literal",
+			build: func() *Poly {
+				return &Poly{kinds: map[string][]string{"a": nil, "b": {"x"}}}
+			},
+			want: 2,
+		},
+
+		// Empty
+		{name: "new poly", build: NewPoly, want: 0},
+		{name: "zero value", build: func() *Poly { return &Poly{} }, want: 0},
+		{
+			name: "only components",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+
+				return p
+			},
+			want: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.build().LenKinds())
+		})
+	}
+}
+
+func Test_Poly_M_Unit(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func() *Poly
+		want  map[string]map[string][]string
+	}{
+		// Valid
+		{
+			name: "added components",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Add("wan", map[string][]string{"proto": {"dhcp"}, "dns": {"a", "b"}})
+
+				return p
+			},
+			want: map[string]map[string][]string{
+				"lan": {"proto": {"static"}},
+				"wan": {"proto": {"dhcp"}, "dns": {"a", "b"}},
+			},
+		},
+		{
+			name: "indexes are not part of it",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Index("interface", "lan")
+
+				return p
+			},
+			want: map[string]map[string][]string{"lan": {"proto": {"static"}}},
+		},
+		{
+			name:  "built from a literal",
+			build: func() *Poly { return &Poly{m: map[string]map[string][]string{"lan": {"proto": {"static"}}}} },
+			want:  map[string]map[string][]string{"lan": {"proto": {"static"}}},
+		},
+
+		// Empty
+		{name: "new poly", build: NewPoly, want: map[string]map[string][]string{}},
+		{name: "zero value", build: func() *Poly { return &Poly{} }, want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.build().M())
+		})
+	}
+}
+
+func Test_Poly_Kinds_Unit(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func() *Poly
+		want  map[string][]string
+	}{
+		// Valid
+		{
+			name: "indexed kinds",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Index("interface", "loopback")
+				p.Index("interface", "lan")
+				p.Index("device", "br")
+
+				return p
+			},
+			want: map[string][]string{"interface": {"loopback", "lan"}, "device": {"br"}},
+		},
+		{
+			name: "components are not part of it",
+			build: func() *Poly {
+				p := NewPoly()
+				p.Add("lan", map[string][]string{"proto": {"static"}})
+				p.Index("interface", "lan")
+
+				return p
+			},
+			want: map[string][]string{"interface": {"lan"}},
+		},
+		{
+			name:  "built from a literal",
+			build: func() *Poly { return &Poly{kinds: map[string][]string{"interface": {"lan"}}} },
+			want:  map[string][]string{"interface": {"lan"}},
+		},
+
+		// Empty
+		{name: "new poly", build: NewPoly, want: map[string][]string{}},
+		{name: "zero value", build: func() *Poly { return &Poly{} }, want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.build().Kinds())
+		})
+	}
 }
