@@ -2,19 +2,10 @@ package initd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/nomssc/go-openwrt/initd/internal/run"
 	"github.com/nomssc/go-openwrt/internal/connection"
 	"strings"
-)
-
-var (
-	ErrFailedRunning    = errors.New("initd: failed running")
-	ErrFailedConnecting = errors.New("initd: failed connecting")
-
-	ErrInvalidConnection = errors.New("initd: passing invalid connection produced a panic")
-	ErrInvalidTarget     = errors.New("initd: passing invalid target produced a panic")
 )
 
 type Runner interface {
