@@ -10,9 +10,9 @@ package initd
 import (
 	"context"
 	"fmt"
+	"github.com/nomssc/go-openwrt/initd/internal/helpers"
 	"github.com/nomssc/go-openwrt/initd/internal/run"
 	"github.com/nomssc/go-openwrt/internal/connection"
-	"strings"
 )
 
 type Runner interface {
@@ -40,14 +40,6 @@ func (c *ConnectionDefault) BuildRemote(arguments ...string) ([]string, error) {
 	return c.c.BuildRemote(arguments...)
 }
 
-func (c *ConnectionDefault) Sanitize(value string) (string, error) {
-	return c.c.Sanitize(value)
-}
-
-func (c *ConnectionDefault) Delimit() string {
-	return c.c.Delimit()
-}
-
 type ConnectionSSH struct {
 	c *connection.ConnectionSSH
 }
@@ -64,14 +56,6 @@ func (c *ConnectionSSH) BuildRemote(arguments ...string) ([]string, error) {
 	return c.c.BuildRemote(arguments...)
 }
 
-func (c *ConnectionSSH) Sanitize(value string) (string, error) {
-	return c.c.Sanitize(value)
-}
-
-func (c *ConnectionSSH) Delimit() string {
-	return c.c.Delimit()
-}
-
 type InitD struct {
 	run        Runner
 	connection Connector
@@ -85,14 +69,20 @@ func New(target string, conn Connector) *InitD {
 		panic(ErrInvalidConnection)
 	}
 
-	switch conn.(type) {
+	switch c := conn.(type) {
 	case *ConnectionDefault:
+		if c == nil {
+			panic(ErrInvalidConnection)
+		}
 	case *ConnectionSSH:
+		if c == nil {
+			panic(ErrInvalidConnection)
+		}
 	default:
 		panic(ErrInvalidConnection)
 	}
 
-	if strings.TrimSpace(target) == "" {
+	if !helpers.IsValidTarget(target) {
 		panic(ErrInvalidTarget)
 	}
 
@@ -214,7 +204,7 @@ func (i *InitD) DisableContext(ctx context.Context) error {
 	}
 	r, err := i.connection.BuildRemote(
 		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"enable",
+		"disable",
 	)
 	if err != nil {
 		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
