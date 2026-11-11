@@ -10,8 +10,9 @@ package uci
 import (
 	"context"
 	"fmt"
-	"github.com/nomssc/go-openwrt/internal/connection"
+	"github.com/nomssc/go-openwrt/internal/execution"
 	"github.com/nomssc/go-openwrt/internal/validation"
+	"github.com/nomssc/go-openwrt/tools/connection"
 	"github.com/nomssc/go-openwrt/uci/internal/conversion"
 	"github.com/nomssc/go-openwrt/uci/internal/helpers"
 	"github.com/nomssc/go-openwrt/uci/internal/models"
@@ -31,51 +32,19 @@ type Connector interface {
 }
 
 type ConnectionDefault struct {
-	c *connection.ConnectionDefault
+	*connection.ConnectionDefault
 }
 
 func NewConnectionDefault() *ConnectionDefault {
-	return &ConnectionDefault{c: connection.NewConnectionDefault()}
-}
-
-func (c *ConnectionDefault) Credentials() ([]string, error) {
-	return c.c.Credentials()
-}
-
-func (c *ConnectionDefault) BuildRemote(arguments ...string) ([]string, error) {
-	return c.c.BuildRemote(arguments...)
-}
-
-func (c *ConnectionDefault) Sanitize(value string) (string, error) {
-	return c.c.Sanitize(value)
-}
-
-func (c *ConnectionDefault) Delimit() string {
-	return c.c.Delimit()
+	return &ConnectionDefault{connection.NewConnectionDefault()}
 }
 
 type ConnectionSSH struct {
-	c *connection.ConnectionSSH
+	*connection.ConnectionSSH
 }
 
 func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
-	return &ConnectionSSH{c: connection.NewConnectionSSH(user, address, port, key)}
-}
-
-func (c *ConnectionSSH) Credentials() ([]string, error) {
-	return c.c.Credentials()
-}
-
-func (c *ConnectionSSH) BuildRemote(arguments ...string) ([]string, error) {
-	return c.c.BuildRemote(arguments...)
-}
-
-func (c *ConnectionSSH) Sanitize(value string) (string, error) {
-	return c.c.Sanitize(value)
-}
-
-func (c *ConnectionSSH) Delimit() string {
-	return c.c.Delimit()
+	return &ConnectionSSH{connection.NewConnectionSSH(user, address, port, key)}
 }
 
 type Converter interface {
@@ -204,7 +173,7 @@ func New(target string, conn Connector, c Config) *UCI {
 	}
 
 	uci := &UCI{
-		run:        run.New(),
+		run:        run.New(execution.New()),
 		connection: conn,
 		conversion: conversion.New(c.TrustFiles),
 

@@ -3,6 +3,7 @@ package uci
 import (
 	"context"
 	"errors"
+	"github.com/nomssc/go-openwrt/internal/execution"
 	"github.com/nomssc/go-openwrt/uci/internal/conversion"
 	"github.com/nomssc/go-openwrt/uci/internal/models"
 	"github.com/nomssc/go-openwrt/uci/internal/run"
@@ -236,7 +237,7 @@ func Test_New_Unit(t *testing.T) {
 
 			require.NotNil(t, got)
 			require.Equal(t, tt.conn, got.connection)
-			require.Equal(t, run.New(), got.run)
+			require.Equal(t, run.New(execution.New()), got.run)
 			require.Equal(t, conversion.New(tt.config.TrustFiles), got.conversion)
 			require.Equal(t, tt.config.CommitAutomatically, got.autocommit)
 			require.Equal(t, "uci", got.binary)

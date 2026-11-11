@@ -10,8 +10,8 @@ type Run struct {
 	e *execution.Execution
 }
 
-func New() *Run {
-	return &Run{e: execution.New()}
+func New(e *execution.Execution) *Run {
+	return &Run{e: e}
 }
 
 func (r *Run) RunContext(ctx context.Context, command string, arguments ...string) (string, error) {

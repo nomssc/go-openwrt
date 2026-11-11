@@ -10,7 +10,7 @@ import (
 )
 
 func Test_New_Unit(t *testing.T) {
-	got := New()
+	got := New(execution.New())
 
 	require.NotNil(t, got)
 	require.NotNil(t, got.e)
@@ -36,7 +36,7 @@ func Test_RunContext_Unit(t *testing.T) {
 		{name: "missing binary is not reached without arguments", command: "/nonexistent/binary", arguments: nil, wantErr: execution.ErrForbidArguments},
 	}
 
-	r := New()
+	r := New(execution.New())
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
