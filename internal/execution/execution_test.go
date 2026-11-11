@@ -7,6 +7,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func Test_New_Unit(t *testing.T) {
+	got := New()
+
+	require.NotNil(t, got)
+	require.Equal(t, &Execution{}, got)
+}
+
 func Test_RunContext_Unit(t *testing.T) {
 	tests := []struct {
 		name      string

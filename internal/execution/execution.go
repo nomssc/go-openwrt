@@ -37,8 +37,6 @@ func (e *Execution) RunContext(ctx context.Context, command string, arguments ..
 			e := strings.TrimSpace(stderr.String())
 
 			switch {
-			case strings.Contains(e, "not found"):
-				return "", fmt.Errorf("%w. %w. %w", ErrRejectedNotExistingPath, e, exit.Error())
 			case exit.ExitCode() == 255:
 				return "", fmt.Errorf("%w. %w. %w", ErrRejectedFaultyConnection, e, exit.Error())
 			default:

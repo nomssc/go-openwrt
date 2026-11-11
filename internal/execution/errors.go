@@ -8,7 +8,6 @@ var (
 )
 
 var (
-	ErrRejectedNotExistingPath  = errors.New("execution: rejected not existing path")
 	ErrRejectedFaultyConnection = errors.New("execution: rejected faulty connection")
 )
 

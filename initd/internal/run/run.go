@@ -20,7 +20,7 @@ func (r *Run) RunContext(ctx context.Context, command string, arguments ...strin
 		switch {
 		case errors.Is(err, execution.ErrForbidCommand) || errors.Is(err, execution.ErrForbidArguments):
 			return "", err
-		case errors.Is(err, execution.ErrRejectedNotExistingPath) || errors.Is(err, execution.ErrRejectedFaultyConnection):
+		case errors.Is(err, execution.ErrRejectedFaultyConnection):
 			return "", err
 		default:
 			return "", err
