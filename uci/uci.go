@@ -11,10 +11,11 @@ import (
 	"context"
 	"fmt"
 	"github.com/nomssc/go-openwrt/internal/connection"
+	"github.com/nomssc/go-openwrt/internal/validation"
 	"github.com/nomssc/go-openwrt/uci/internal/conversion"
+	"github.com/nomssc/go-openwrt/uci/internal/helpers"
 	"github.com/nomssc/go-openwrt/uci/internal/models"
 	"github.com/nomssc/go-openwrt/uci/internal/run"
-	"github.com/nomssc/go-openwrt/uci/internal/validation"
 	"strings"
 )
 
@@ -192,7 +193,7 @@ func New(target string, conn Connector, c Config) *UCI {
 
 	switch {
 
-	case !validation.IsValidPath([]string{target}):
+	case !helpers.IsValidPath([]string{target}):
 		panic(ErrInvalidTarget)
 	}
 
@@ -311,7 +312,7 @@ func (u *UCI) AddContext(ctx context.Context, ctype string) (string, error) {
 func (u *UCI) AddListContext(ctx context.Context, component, option string, value string) error {
 	path := []string{u.target, component, option}
 
-	if !validation.IsValidPath(path) {
+	if !helpers.IsValidPath(path) {
 		return ErrForbidPath
 	}
 	if strings.TrimSpace(value) == "" {
@@ -357,7 +358,7 @@ func (u *UCI) AddListContext(ctx context.Context, component, option string, valu
 func (u *UCI) DeleteListContext(ctx context.Context, component, option string, value string) error {
 	path := []string{u.target, component, option}
 
-	if !validation.IsValidPath(path) {
+	if !helpers.IsValidPath(path) {
 		return ErrForbidPath
 	}
 	if strings.TrimSpace(value) == "" {
@@ -434,7 +435,7 @@ func (u *UCI) ShowContext(ctx context.Context) (*Poly, error) {
 func (u *UCI) GetContext(ctx context.Context, component, option string) ([]string, error) {
 	path := []string{u.target, component, option}
 
-	if !validation.IsValidPath(path) {
+	if !helpers.IsValidPath(path) {
 		return nil, ErrForbidPath
 	}
 
@@ -472,7 +473,7 @@ func (u *UCI) GetContext(ctx context.Context, component, option string) ([]strin
 func (u *UCI) SetContext(ctx context.Context, component, option string, value string) error {
 	path := []string{u.target, component, option}
 
-	if !validation.IsValidPath(path) {
+	if !helpers.IsValidPath(path) {
 		return ErrForbidPath
 	}
 	if strings.TrimSpace(value) == "" {
@@ -518,7 +519,7 @@ func (u *UCI) SetContext(ctx context.Context, component, option string, value st
 func (u *UCI) DeleteContext(ctx context.Context, component, option string) error {
 	path := []string{u.target, component, option}
 
-	if !validation.IsValidPath(path) {
+	if !helpers.IsValidPath(path) {
 		return ErrForbidPath
 	}
 
