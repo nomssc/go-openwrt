@@ -2,8 +2,9 @@ package conversion
 
 import (
 	"bytes"
+	"github.com/nomssc/go-openwrt/internal/validation"
+	"github.com/nomssc/go-openwrt/uci/internal/helpers"
 	"github.com/nomssc/go-openwrt/uci/internal/models"
-	"github.com/nomssc/go-openwrt/uci/internal/validation"
 	"strings"
 )
 
@@ -99,7 +100,7 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 			return nil, ErrRejectedInvalidData
 		}
 
-		if !c.trustMode && (!validation.IsValidPath(path) || !validation.IsAlphanumericWord(value)) {
+		if !c.trustMode && (!helpers.IsValidPath(path) || !validation.IsAlphanumericWord(value)) {
 			return nil, ErrRejectedInvalidData
 		}
 		if len(path) != 2 {
@@ -123,7 +124,7 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 				return nil, ErrRejectedInvalidData
 			}
 
-			if !c.trustMode && !validation.IsValidPath(path) {
+			if !c.trustMode && !helpers.IsValidPath(path) {
 				return nil, ErrRejectedInvalidData
 			}
 			if len(path) != 3 {
