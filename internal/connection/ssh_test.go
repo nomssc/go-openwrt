@@ -179,8 +179,8 @@ func Test_ConnectionSSH_BuildRemote_Unit(t *testing.T) {
 		{name: "raw single quote is not escaped here", in: []string{"it's"}, want: []string{`'it's'`}},
 
 		// Invalid
-		{name: "nil arguments", in: nil, wantErr: ErrConnectionForbidArguments},
-		{name: "empty arguments", in: []string{}, wantErr: ErrConnectionForbidArguments},
+		{name: "nil arguments", in: nil, wantErr: ErrForbidArguments},
+		{name: "empty arguments", in: []string{}, wantErr: ErrForbidArguments},
 	}
 
 	c := NewConnectionSSH("root", "192.168.1.1", 22, "/k")
@@ -232,9 +232,9 @@ func Test_ConnectionSSH_Sanitize_Unit(t *testing.T) {
 		{name: "already quoted value", in: "'a'", want: `'\''a'\''`},
 
 		// Invalid
-		{name: "empty", in: "", wantErr: ErrConnectionForbidArguments},
-		{name: "single space", in: " ", wantErr: ErrConnectionForbidArguments},
-		{name: "only whitespace", in: " \t\n", wantErr: ErrConnectionForbidArguments},
+		{name: "empty", in: "", wantErr: ErrForbidArguments},
+		{name: "single space", in: " ", wantErr: ErrForbidArguments},
+		{name: "only whitespace", in: " \t\n", wantErr: ErrForbidArguments},
 	}
 
 	c := NewConnectionSSH("root", "192.168.1.1", 22, "/k")

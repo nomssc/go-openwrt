@@ -145,19 +145,19 @@ func Test_ToType_Unit(t *testing.T) {
 		{name: "trust mode accepts space", trust: true, in: "inter face", want: []string{"inter face"}},
 
 		// Forbidden data
-		{name: "empty", in: "", wantErr: ErrConversionForbidData},
-		{name: "only whitespace", in: "  \n\t ", wantErr: ErrConversionForbidData},
-		{name: "empty in trust mode", trust: true, in: "", wantErr: ErrConversionForbidData},
-		{name: "two lines", in: "a\nb", wantErr: ErrConversionForbidData},
-		{name: "two lines in trust mode", trust: true, in: "a\nb", wantErr: ErrConversionForbidData},
-		{name: "two lines with blank between", in: "a\n\nb", wantErr: ErrConversionForbidData},
+		{name: "empty", in: "", wantErr: ErrForbidData},
+		{name: "only whitespace", in: "  \n\t ", wantErr: ErrForbidData},
+		{name: "empty in trust mode", trust: true, in: "", wantErr: ErrForbidData},
+		{name: "two lines", in: "a\nb", wantErr: ErrForbidData},
+		{name: "two lines in trust mode", trust: true, in: "a\nb", wantErr: ErrForbidData},
+		{name: "two lines with blank between", in: "a\n\nb", wantErr: ErrForbidData},
 
 		// Rejected data
-		{name: "dash", in: "inter-face", wantErr: ErrConversionRejectedInvalidData},
-		{name: "inner space", in: "inter face", wantErr: ErrConversionRejectedInvalidData},
-		{name: "dot", in: "inter.face", wantErr: ErrConversionRejectedInvalidData},
-		{name: "at sign", in: "inter@face", wantErr: ErrConversionRejectedInvalidData},
-		{name: "non-ascii", in: "über", wantErr: ErrConversionRejectedInvalidData},
+		{name: "dash", in: "inter-face", wantErr: ErrRejectedInvalidData},
+		{name: "inner space", in: "inter face", wantErr: ErrRejectedInvalidData},
+		{name: "dot", in: "inter.face", wantErr: ErrRejectedInvalidData},
+		{name: "at sign", in: "inter@face", wantErr: ErrRejectedInvalidData},
+		{name: "non-ascii", in: "über", wantErr: ErrRejectedInvalidData},
 	}
 
 	for _, tt := range tests {
@@ -199,17 +199,17 @@ func Test_ToValues_Unit(t *testing.T) {
 		{name: "escaped quote", in: `'it'\''s'`, want: []string{"it's"}},
 
 		// Forbidden data
-		{name: "empty", in: "", wantErr: ErrConversionForbidData},
-		{name: "only spaces", in: "   ", wantErr: ErrConversionForbidData},
-		{name: "only whitespace and newlines", in: "\n \t\n", wantErr: ErrConversionForbidData},
+		{name: "empty", in: "", wantErr: ErrForbidData},
+		{name: "only spaces", in: "   ", wantErr: ErrForbidData},
+		{name: "only whitespace and newlines", in: "\n \t\n", wantErr: ErrForbidData},
 
 		// Rejected data
-		{name: "single quote", in: "'", wantErr: ErrConversionRejectedInvalidData},
-		{name: "empty quoted value", in: "''", wantErr: ErrConversionRejectedInvalidData},
-		{name: "quoted space", in: "' '", wantErr: ErrConversionRejectedInvalidData},
-		{name: "quoted spaces", in: "'   '", wantErr: ErrConversionRejectedInvalidData},
-		{name: "empty value at the end", in: "'a' ''", wantErr: ErrConversionRejectedInvalidData},
-		{name: "empty value on its own line", in: "'a'\n''", wantErr: ErrConversionRejectedInvalidData},
+		{name: "single quote", in: "'", wantErr: ErrRejectedInvalidData},
+		{name: "empty quoted value", in: "''", wantErr: ErrRejectedInvalidData},
+		{name: "quoted space", in: "' '", wantErr: ErrRejectedInvalidData},
+		{name: "quoted spaces", in: "'   '", wantErr: ErrRejectedInvalidData},
+		{name: "empty value at the end", in: "'a' ''", wantErr: ErrRejectedInvalidData},
+		{name: "empty value on its own line", in: "'a'\n''", wantErr: ErrRejectedInvalidData},
 	}
 
 	c := &Conversion{}
@@ -427,42 +427,42 @@ func Test_ToPoly_Unit(t *testing.T) {
 		},
 
 		// Forbidden data
-		{name: "empty", in: "", wantErr: ErrConversionForbidData},
-		{name: "only whitespace", in: "  \n\t ", wantErr: ErrConversionForbidData},
+		{name: "empty", in: "", wantErr: ErrForbidData},
+		{name: "only whitespace", in: "  \n\t ", wantErr: ErrForbidData},
 
 		// Rejected data: lines without an equals sign
 		{
 			name:    "header without equals sign",
 			in:      "network.lan",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "header without equals sign in trust mode",
 			trust:   true,
 			in:      "network.lan",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "bare equals sign",
 			in:      "=",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "bare equals sign in trust mode",
 			trust:   true,
 			in:      "=",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "option without equals sign",
 			in:      testLines("network.lan=interface", "network.lan.proto"),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "option without equals sign in trust mode",
 			trust:   true,
 			in:      testLines("network.lan=interface", "network.lan.proto"),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "second header without equals sign",
@@ -471,7 +471,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan.proto='static'",
 				"network.wan",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:  "second header without equals sign in trust mode",
@@ -481,7 +481,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan.proto='static'",
 				"network.wan",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "option without equals sign after a valid option",
@@ -490,50 +490,50 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan.proto='static'",
 				"network.lan.ipaddr",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "multiline value without equals sign on first line",
 			in:      testLines("network.lan=interface", "network.lan.text 'line one", "line two'"),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 
 		// Rejected data: structure
 		{
 			name:    "empty line between lines",
 			in:      testLines("network.lan=interface", "", "network.lan.proto='static'"),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "first line is an option",
 			in:      "network.lan.proto='static'",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "first line is an option in trust mode",
 			trust:   true,
 			in:      "network.lan.proto='static'",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "header only",
 			in:      "network.lan=interface",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "headers only",
 			in:      testLines("network.lan=interface", "network.wan=interface"),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "header with config only path",
 			in:      testLines("network=interface", "network.lan.proto='static'"),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:    "header with three part path",
 			in:      "network.lan.proto=interface",
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "different config in second header",
@@ -543,7 +543,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"firewall.zone=zone",
 				"firewall.zone.name='lan'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "option belongs to a different section",
@@ -551,7 +551,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.wan.proto='dhcp'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "option belongs to a different config",
@@ -559,7 +559,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"firewall.lan.proto='static'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "four part option path",
@@ -567,7 +567,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.lan.proto.extra='static'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name:  "four part option path in trust mode",
@@ -576,7 +576,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.lan.proto.extra='static'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 
 		// Rejected data: names (untrusted mode only)
@@ -586,7 +586,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"net-work.lan=interface",
 				"net-work.lan.proto='static'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "invalid section type",
@@ -594,7 +594,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=inter-face",
 				"network.lan.proto='static'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "invalid option name",
@@ -602,7 +602,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.lan.pr-oto='static'",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 
 		// Rejected data: values
@@ -612,7 +612,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.lan.proto=static",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "empty option value",
@@ -620,7 +620,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.lan.proto=",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 		{
 			name: "empty quoted option value",
@@ -628,7 +628,7 @@ func Test_ToPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 				"network.lan.proto=''",
 			),
-			wantErr: ErrConversionRejectedInvalidData,
+			wantErr: ErrRejectedInvalidData,
 		},
 	}
 

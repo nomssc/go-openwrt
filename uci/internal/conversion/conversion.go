@@ -81,14 +81,14 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, ErrConversionForbidData
+		return nil, ErrForbidData
 	}
 
 	lines := strings.Split(raw, "\n")
 	n := len(lines)
 
 	if n == 0 {
-		return nil, ErrConversionForbidData
+		return nil, ErrForbidData
 	}
 
 	var config string
@@ -96,21 +96,21 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 	for i := 0; i < n; i++ {
 		path, value := parseLine(lines[i])
 		if len(path) == 0 && value == "" {
-			return nil, ErrConversionRejectedInvalidData
+			return nil, ErrRejectedInvalidData
 		}
 
 		if !c.trustMode && (!validation.IsValidPath(path) || !validation.IsAlphanumericWord(value)) {
-			return nil, ErrConversionRejectedInvalidData
+			return nil, ErrRejectedInvalidData
 		}
 		if len(path) != 2 {
-			return nil, ErrConversionRejectedInvalidData
+			return nil, ErrRejectedInvalidData
 		}
 
 		service := path[0]
 		component := path[1]
 
 		if config != "" && service != config {
-			return nil, ErrConversionRejectedInvalidData
+			return nil, ErrRejectedInvalidData
 		} else {
 			config = service
 		}
@@ -120,18 +120,18 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 		for j := i + 1; j < n; j++ {
 			path, value := parseLine(lines[j])
 			if len(path) == 0 && value == "" {
-				return nil, ErrConversionRejectedInvalidData
+				return nil, ErrRejectedInvalidData
 			}
 
 			if !c.trustMode && !validation.IsValidPath(path) {
-				return nil, ErrConversionRejectedInvalidData
+				return nil, ErrRejectedInvalidData
 			}
 			if len(path) != 3 {
 				i = j - 1
 				break
 			}
 			if path[0] != config || path[1] != component {
-				return nil, ErrConversionRejectedInvalidData
+				return nil, ErrRejectedInvalidData
 			}
 
 			var multi bytes.Buffer
@@ -156,7 +156,7 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 
 			values := parseValues(multi.String())
 			if len(values) == 0 {
-				return nil, ErrConversionRejectedInvalidData
+				return nil, ErrRejectedInvalidData
 			}
 
 			options[path[2]] = values
@@ -172,7 +172,7 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 	}
 
 	if p.LenM() == 0 && p.LenKinds() == 0 {
-		return nil, ErrConversionRejectedInvalidData
+		return nil, ErrRejectedInvalidData
 	}
 
 	return p, nil
@@ -181,18 +181,18 @@ func (c *Conversion) ToPoly(raw string) (*models.Poly, error) {
 func (c *Conversion) ToType(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, ErrConversionForbidData
+		return nil, ErrForbidData
 	}
 
 	lines := strings.Split(raw, "\n")
 	n := len(lines)
 
 	if n != 1 {
-		return nil, ErrConversionForbidData
+		return nil, ErrForbidData
 	}
 
 	if !c.trustMode && !validation.IsAlphanumericWord(lines[0]) {
-		return nil, ErrConversionRejectedInvalidData
+		return nil, ErrRejectedInvalidData
 	}
 
 	return lines, nil
@@ -201,7 +201,7 @@ func (c *Conversion) ToType(raw string) ([]string, error) {
 func (c *Conversion) ToValues(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, ErrConversionForbidData
+		return nil, ErrForbidData
 	}
 
 	lines := strings.Split(raw, "\n")
@@ -219,7 +219,7 @@ func (c *Conversion) ToValues(raw string) ([]string, error) {
 
 	values := parseValues(multi.String())
 	if len(values) == 0 {
-		return nil, ErrConversionRejectedInvalidData
+		return nil, ErrRejectedInvalidData
 	}
 
 	return values, nil

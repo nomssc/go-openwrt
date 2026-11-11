@@ -3,7 +3,7 @@ package connection
 import "errors"
 
 var (
-	ErrConnectionForbidArguments = errors.New("connection: forbid arguments")
+	ErrForbidArguments = errors.New("connection: forbid arguments")
 )
 
 var (

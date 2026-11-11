@@ -26,13 +26,13 @@ func (r *Run) RunContext(ctx context.Context, command string, arguments ...strin
 		default:
 			switch {
 			case strings.Contains(err.Error(), "uci: Entry not found"):
-				return "", ErrRunRejectedNotExistingPath
+				return "", ErrRejectedNotExistingPath
 			case strings.Contains(err.Error(), "uci: I/O error"):
-				return "", ErrRunRejectedOperation
+				return "", ErrRejectedOperation
 			case strings.Contains(err.Error(), "uci: Parse error"):
-				return "", ErrRunRejectedFileContents
+				return "", ErrRejectedFileContents
 			case strings.Contains(err.Error(), "uci: Duplicate entry"):
-				return "", ErrRunRejectedDuplicate
+				return "", ErrRejectedDuplicate
 			default:
 				return "", err
 			}

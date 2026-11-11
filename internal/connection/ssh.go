@@ -54,7 +54,7 @@ func (c *ConnectionSSH) Credentials() ([]string, error) {
 
 func (c *ConnectionSSH) BuildRemote(arguments ...string) ([]string, error) {
 	if len(arguments) == 0 {
-		return nil, ErrConnectionForbidArguments
+		return nil, ErrForbidArguments
 	}
 
 	quoted := make([]string, len(arguments))
@@ -68,7 +68,7 @@ func (c *ConnectionSSH) BuildRemote(arguments ...string) ([]string, error) {
 
 func (c *ConnectionSSH) Sanitize(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
-		return "", ErrConnectionForbidArguments
+		return "", ErrForbidArguments
 	}
 
 	value = strings.ReplaceAll(value, `'`, `'\''`)

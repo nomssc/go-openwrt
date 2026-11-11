@@ -50,8 +50,8 @@ func Test_ConnectionDefault_BuildRemote_Unit(t *testing.T) {
 		{name: "empty string argument is accepted", in: []string{""}, want: []string{""}},
 
 		// Invalid
-		{name: "nil arguments", in: nil, wantErr: ErrConnectionForbidArguments},
-		{name: "empty arguments", in: []string{}, wantErr: ErrConnectionForbidArguments},
+		{name: "nil arguments", in: nil, wantErr: ErrForbidArguments},
+		{name: "empty arguments", in: []string{}, wantErr: ErrForbidArguments},
 	}
 
 	c := NewConnectionDefault()
@@ -97,9 +97,9 @@ func Test_ConnectionDefault_Sanitize_Unit(t *testing.T) {
 		{name: "already quoted value is quoted again", in: "'a'", want: `''\''a'\'''`},
 
 		// Invalid
-		{name: "empty", in: "", wantErr: ErrConnectionForbidArguments},
-		{name: "single space", in: " ", wantErr: ErrConnectionForbidArguments},
-		{name: "only whitespace", in: " \t\n", wantErr: ErrConnectionForbidArguments},
+		{name: "empty", in: "", wantErr: ErrForbidArguments},
+		{name: "single space", in: " ", wantErr: ErrForbidArguments},
+		{name: "only whitespace", in: " \t\n", wantErr: ErrForbidArguments},
 	}
 
 	c := NewConnectionDefault()
