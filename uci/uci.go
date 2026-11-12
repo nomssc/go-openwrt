@@ -166,7 +166,6 @@ func New(target string, conn Connector, c Config) *UCI {
 	}
 
 	switch {
-
 	case !helpers.IsValidPath([]string{target}):
 		panic(ErrInvalidTarget)
 	}
