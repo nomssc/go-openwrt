@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+var (
+	ErrInvalidInput         = errors.New("invalid input")
+	ErrConnectionImpossible = errors.New("connection is impossible")
+)
+
 type Execution struct{}
 
 func New() *Execution {
@@ -17,10 +22,10 @@ func New() *Execution {
 
 func (e *Execution) RunContext(ctx context.Context, command string, arguments ...string) (string, error) {
 	if strings.TrimSpace(command) == "" {
-		return "", ErrForbidCommand
+		return "", fmt.Errorf("%w, unusable command", ErrInvalidInput)
 	}
 	if len(arguments) == 0 {
-		return "", ErrForbidArguments
+		return "", fmt.Errorf("%w, unusable arguments", ErrInvalidInput)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -33,16 +38,20 @@ func (e *Execution) RunContext(ctx context.Context, command string, arguments ..
 	if err != nil {
 		var exit *exec.ExitError
 
-		if errors.As(err, &exit) {
-			e := strings.TrimSpace(stderr.String())
+		message := strings.TrimSpace(stderr.String())
 
+		if errors.As(err, &exit) {
 			switch {
 			case exit.ExitCode() == 255:
-				return "", fmt.Errorf("%w. %s. %s", ErrRejectedFaultyConnection, e, exit.Error())
+				return "", fmt.Errorf("%w: %s", ErrConnectionImpossible, message)
 			}
 		}
 
-		return "", fmt.Errorf("%w. %s. %s", ErrUnexpectedOutcome, e, exit.Error())
+		if message == "" {
+			message = err.Error()
+		}
+
+		return "", fmt.Errorf("%s", message)
 	}
 
 	out := stdout.String()

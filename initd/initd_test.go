@@ -7,63 +7,53 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nomssc/go-openwrt/initd/internal/utility"
+	"github.com/nomssc/go-openwrt/internal/execution"
 )
 
 type ctxKey struct{}
 
-type runCall struct {
-	ctx       context.Context
-	command   string
-	arguments []string
+type processCall struct {
+	ctx   context.Context
+	query utility.Query
 }
 
-// MockRunner records every call and answers with the configured result.
-type mockRunner struct {
+// MockProcessor records every call and answers with the configured result.
+type mockProcessor struct {
 	out   string
 	err   error
-	calls []runCall
+	calls []processCall
 }
 
-func (m *mockRunner) RunContext(ctx context.Context, command string, arguments ...string) (string, error) {
-	m.calls = append(m.calls, runCall{ctx: ctx, command: command, arguments: append([]string(nil), arguments...)})
+func (m *mockProcessor) ProcessContext(ctx context.Context, q utility.Query) (string, error) {
+	m.calls = append(m.calls, processCall{ctx: ctx, query: q})
 
 	return m.out, m.err
 }
 
-// MockConnector records every call. BuildRemote echoes its arguments unless
-// remote is set, in which case remote is returned as it is.
-type mockConnector struct {
-	credentials []string
-	remote      []string
-	credErr     error
-	buildErr    error
+// Sentinels are all the errors that the package answers with itself. A case
+// names the ones it expects, and every other one must be absent.
+var sentinels = []error{ErrInvalidInput, ErrProcessingFailure}
 
-	credCalls  int
-	buildCalls [][]string
-}
+func requireOnly(t *testing.T, err error, want ...error) {
+	t.Helper()
 
-func (m *mockConnector) Credentials() ([]string, error) {
-	m.credCalls++
+	for _, s := range sentinels {
+		var wanted bool
 
-	if m.credErr != nil {
-		return nil, m.credErr
+		for _, w := range want {
+			if errors.Is(w, s) {
+				wanted = true
+			}
+		}
+
+		if wanted {
+			require.ErrorIs(t, err, s)
+		} else {
+			require.NotErrorIs(t, err, s)
+		}
 	}
-
-	return m.credentials, nil
-}
-
-func (m *mockConnector) BuildRemote(arguments ...string) ([]string, error) {
-	m.buildCalls = append(m.buildCalls, append([]string(nil), arguments...))
-
-	if m.buildErr != nil {
-		return nil, m.buildErr
-	}
-
-	if m.remote != nil {
-		return m.remote, nil
-	}
-
-	return append([]string(nil), arguments...), nil
 }
 
 // Safely turns a panic into an error, so that one broken case does not stop
@@ -78,95 +68,43 @@ func safely(f func() error) (err error) {
 	return f()
 }
 
+var errProcessor = errors.New("processor failed")
+
+// BlankTargets are refused by every method before anything else happens.
+var blankTargets = []string{"", " ", "   ", "\t", "\n", " \t\n"}
+
 func Test_New_Unit(t *testing.T) {
-	var (
-		defaultConn = NewConnectionDefault()
-		sshConn     = NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
+	ssh := NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
 
-		typedNilDefault *ConnectionDefault
-		typedNilSSH     *ConnectionSSH
-	)
-
-	valid := []struct {
+	tests := []struct {
 		name   string
 		target string
 		conn   Connector
 	}{
-		// Valid: connections
-		{name: "default connection", target: "network", conn: defaultConn},
-		{name: "ssh connection", target: "network", conn: sshConn},
+		// Valid
+		{name: "default connection", target: "network", conn: NewConnectionDefault()},
+		{name: "ssh connection", target: "network", conn: ssh},
+		{name: "service name", target: "passwall", conn: ssh},
+		{name: "with a dash", target: "my-service", conn: ssh},
+		{name: "with an underscore", target: "my_service", conn: ssh},
+		{name: "with a dot", target: "dnsmasq.main", conn: ssh},
 
-		// Valid: targets
-		{name: "service name", target: "passwall", conn: sshConn},
-		{name: "with a dash", target: "my-service", conn: sshConn},
-		{name: "with an underscore", target: "my_service", conn: sshConn},
-		{name: "with a dot", target: "dnsmasq.main", conn: sshConn},
-		{name: "with digits", target: "S99foo2", conn: sshConn},
-		{name: "starting with an underscore", target: "_internal", conn: sshConn},
-		{name: "single character", target: "a", conn: sshConn},
-		{name: "upper case", target: "Network", conn: sshConn},
+		// New only stores what it is given: the methods refuse an unusable target
+		{name: "empty target is not checked", target: "", conn: ssh},
+		{name: "whitespace target is not checked", target: " ", conn: ssh},
+		{name: "unsafe target is not checked", target: "a'; reboot #", conn: ssh},
+		{name: "nil connection is not checked", target: "network", conn: nil},
 	}
 
-	for _, tt := range valid {
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got *InitD
 
 			require.NotPanics(t, func() { got = New(tt.target, tt.conn) })
+
 			require.NotNil(t, got)
 			require.Equal(t, tt.target, got.target)
-			require.Equal(t, "/etc/init.d", got.binary)
-			require.Same(t, tt.conn, got.connection)
-			require.NotNil(t, got.run)
-		})
-	}
-
-	invalid := []struct {
-		name      string
-		target    string
-		conn      Connector
-		wantPanic error
-	}{
-		// Invalid: connections
-		{name: "nil connection", target: "network", conn: nil, wantPanic: ErrInvalidConnection},
-		{name: "typed nil default connection", target: "network", conn: typedNilDefault, wantPanic: ErrInvalidConnection},
-		{name: "typed nil ssh connection", target: "network", conn: typedNilSSH, wantPanic: ErrInvalidConnection},
-		{name: "unknown connection type", target: "network", conn: &mockConnector{}, wantPanic: ErrInvalidConnection},
-		{name: "connection is checked before target", target: "", conn: nil, wantPanic: ErrInvalidConnection},
-
-		// Invalid: empty targets
-		{name: "empty target", target: "", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "single space target", target: " ", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "whitespace target", target: " \t\n", conn: sshConn, wantPanic: ErrInvalidTarget},
-
-		// Invalid: targets that would leave /etc/init.d or change the command
-		{name: "path separator", target: "a/b", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "absolute path", target: "/etc/init.d/network", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "parent directory", target: "../network", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "only parent directory", target: "..", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "only current directory", target: ".", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "starts with a dot", target: ".hidden", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "starts with a dash", target: "-network", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "inner space", target: "my service", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "leading space", target: " network", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "trailing space", target: "network ", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "trailing newline", target: "network\n", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "semicolon", target: "a;b", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "single quote", target: "a'b", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "quote injection", target: "a'; reboot #", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "double quote", target: `a"b`, conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "command substitution", target: "$(reboot)", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "backticks", target: "`reboot`", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "ampersand", target: "a&b", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "pipe", target: "a|b", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "glob", target: "*", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "newline inside", target: "a\nb", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "non-ascii", target: "żółw", conn: sshConn, wantPanic: ErrInvalidTarget},
-		{name: "default connection is validated too", target: "a/b", conn: defaultConn, wantPanic: ErrInvalidTarget},
-	}
-
-	for _, tt := range invalid {
-		t.Run(tt.name, func(t *testing.T) {
-			require.PanicsWithValue(t, tt.wantPanic, func() { New(tt.target, tt.conn) })
+			require.Equal(t, utility.New("/etc/init.d", tt.conn, execution.New()), got.utility)
 		})
 	}
 }
@@ -174,100 +112,74 @@ func Test_New_Unit(t *testing.T) {
 type lifecycleCase struct {
 	name string
 
-	target      string
-	credentials []string
-	remote      []string
-	credErr     error
-	buildErr    error
-	runErr      error
+	target string
+	out    string
+	err    error
 
-	wantCommand    string
-	wantArguments  []string
-	wantErrs       []error
-	wantBuildCalls int
-	wantRunCalls   int
+	wantQuery utility.Query
+	wantErrs  []error
+	wantSub   string
+	wantCalls int
 }
 
 // LifecycleCases is shared by all five actions, because they differ only in
-// the word that is sent to the script.
-func lifecycleCases(action string) []lifecycleCase {
-	var (
-		errCredentials = errors.New("no credentials")
-		errBuild       = errors.New("cannot build")
-		errRun         = errors.New("exit status 1")
+// the command that is sent.
+func lifecycleCases(command string) []lifecycleCase {
+	q := func(target string) utility.Query { return utility.Query{Target: target, Command: command} }
 
-		ssh = []string{"ssh", "-i", "/root/.ssh/id", "root@192.168.1.1"}
-	)
-
-	return []lifecycleCase{
+	cases := []lifecycleCase{
 		// Valid
-		{
-			name: "ssh credentials", target: "network", credentials: ssh,
-			wantCommand:    "ssh",
-			wantArguments:  []string{"-i", "/root/.ssh/id", "root@192.168.1.1", "/etc/init.d/network", action},
-			wantBuildCalls: 1, wantRunCalls: 1,
-		},
-		{
-			name: "single credential", target: "firewall", credentials: []string{"ssh"},
-			wantCommand:    "ssh",
-			wantArguments:  []string{"/etc/init.d/firewall", action},
-			wantBuildCalls: 1, wantRunCalls: 1,
-		},
-		{
-			name: "empty credentials run the script itself", target: "dnsmasq", credentials: []string{},
-			wantCommand:    "/etc/init.d/dnsmasq",
-			wantArguments:  []string{action},
-			wantBuildCalls: 1, wantRunCalls: 1,
-		},
-		{
-			name: "nil credentials run the script itself", target: "dnsmasq", credentials: nil,
-			wantCommand:    "/etc/init.d/dnsmasq",
-			wantArguments:  []string{action},
-			wantBuildCalls: 1, wantRunCalls: 1,
-		},
-		{
-			name: "target with a dash, a dot and an underscore", target: "my-service_v2.d", credentials: []string{"ssh", "host"},
-			wantCommand:    "ssh",
-			wantArguments:  []string{"host", "/etc/init.d/my-service_v2.d", action},
-			wantBuildCalls: 1, wantRunCalls: 1,
-		},
-		{
-			name: "remote built by the connection is used as it is", target: "network", credentials: []string{"ssh", "host"},
-			remote:         []string{"'/etc/init.d/network' 'x'"},
-			wantCommand:    "ssh",
-			wantArguments:  []string{"host", "'/etc/init.d/network' 'x'"},
-			wantBuildCalls: 1, wantRunCalls: 1,
-		},
+		{name: "service name", target: "network", wantQuery: q("network"), wantCalls: 1},
+		{name: "another service", target: "firewall", wantQuery: q("firewall"), wantCalls: 1},
+		{name: "with a dash, a dot and an underscore", target: "my-service_v2.d", wantQuery: q("my-service_v2.d"), wantCalls: 1},
+		{name: "output is ignored", target: "network", out: "Starting network...\n", wantQuery: q("network"), wantCalls: 1},
+		{name: "target is not checked beyond being blank", target: "a'; reboot #", wantQuery: q("a'; reboot #"), wantCalls: 1},
+		{name: "target with a path is not checked here", target: "../network", wantQuery: q("../network"), wantCalls: 1},
+		{name: "target with spaces around is not trimmed", target: " network ", wantQuery: q(" network "), wantCalls: 1},
 
-		// Invalid: connection
+		// Invalid: processing
 		{
-			name: "credentials fail", target: "network", credentials: ssh, credErr: errCredentials,
-			wantErrs:       []error{ErrFailedConnecting, errCredentials},
-			wantBuildCalls: 0, wantRunCalls: 0,
+			name: "processor fails", target: "network", err: errProcessor,
+			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, errProcessor}, wantCalls: 1,
 		},
 		{
-			name: "building the remote fails", target: "network", credentials: ssh, buildErr: errBuild,
-			wantErrs:       []error{ErrFailedConnecting, errBuild},
-			wantBuildCalls: 1, wantRunCalls: 0,
+			name: "processor fails with an output", target: "network", out: "partial", err: errProcessor,
+			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, errProcessor}, wantCalls: 1,
 		},
-
-		// Invalid: running
 		{
-			name: "running fails", target: "network", credentials: ssh, runErr: errRun,
-			wantCommand:    "ssh",
-			wantArguments:  []string{"-i", "/root/.ssh/id", "root@192.168.1.1", "/etc/init.d/network", action},
-			wantErrs:       []error{ErrFailedRunning, errRun},
-			wantBuildCalls: 1, wantRunCalls: 1,
+			name: "processor refuses the target", target: "a/b", err: fmt.Errorf("%w, unusable target", utility.ErrInvalidInput),
+			wantQuery: q("a/b"), wantErrs: []error{ErrProcessingFailure, utility.ErrInvalidInput}, wantSub: "unusable target", wantCalls: 1,
+		},
+		{
+			name: "processor has no route", target: "network", err: fmt.Errorf("%w, some parts are missing", utility.ErrWrongQuery),
+			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, utility.ErrWrongQuery}, wantCalls: 1,
+		},
+		{
+			name: "script fails", target: "network", err: fmt.Errorf("%w: exit status 1", utility.ErrExecutionFailure),
+			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, utility.ErrExecutionFailure}, wantSub: "exit status 1", wantCalls: 1,
+		},
+		{
+			name: "connection is impossible", target: "network", err: fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
+			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantCalls: 1,
 		},
 	}
+
+	// Invalid: target
+	for _, target := range blankTargets {
+		cases = append(cases, lifecycleCase{
+			name: fmt.Sprintf("blank target %q", target), target: target,
+			wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target",
+		})
+	}
+
+	return cases
 }
 
-func requireLifecycle(t *testing.T, tt lifecycleCase, action string, call func(*InitD, context.Context) error) {
+func requireLifecycle(t *testing.T, tt lifecycleCase, call func(*InitD, context.Context) error) {
 	t.Helper()
 
-	r := &mockRunner{out: "ignored output", err: tt.runErr}
-	c := &mockConnector{credentials: tt.credentials, remote: tt.remote, credErr: tt.credErr, buildErr: tt.buildErr}
-	i := &InitD{run: r, connection: c, binary: "/etc/init.d", target: tt.target}
+	m := &mockProcessor{out: tt.out, err: tt.err}
+	i := &InitD{utility: m, target: tt.target}
 
 	ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
@@ -278,40 +190,29 @@ func requireLifecycle(t *testing.T, tt lifecycleCase, action string, call func(*
 	} else {
 		require.Error(t, err)
 
+		requireOnly(t, err, tt.wantErrs...)
+
 		for _, want := range tt.wantErrs {
 			require.ErrorIs(t, err, want)
 		}
 
-		// Only the failing stage is reported.
-		if !errors.Is(tt.wantErrs[0], ErrFailedRunning) {
-			require.NotErrorIs(t, err, ErrFailedRunning)
-		}
-
-		if !errors.Is(tt.wantErrs[0], ErrFailedConnecting) {
-			require.NotErrorIs(t, err, ErrFailedConnecting)
+		if tt.wantSub != "" {
+			require.Contains(t, err.Error(), tt.wantSub)
 		}
 	}
 
-	require.Equal(t, 1, c.credCalls)
-	require.Len(t, c.buildCalls, tt.wantBuildCalls)
+	require.Len(t, m.calls, tt.wantCalls)
 
-	if tt.wantBuildCalls == 1 {
-		require.Equal(t, []string{"/etc/init.d/" + tt.target, action}, c.buildCalls[0])
-	}
-
-	require.Len(t, r.calls, tt.wantRunCalls)
-
-	if tt.wantRunCalls == 1 {
-		require.Equal(t, tt.wantCommand, r.calls[0].command)
-		require.Equal(t, tt.wantArguments, r.calls[0].arguments)
-		require.Same(t, ctx, r.calls[0].ctx)
+	if tt.wantCalls == 1 {
+		require.Equal(t, tt.wantQuery, m.calls[0].query)
+		require.Same(t, ctx, m.calls[0].ctx)
 	}
 }
 
 func Test_InitD_StartContext_Unit(t *testing.T) {
 	for _, tt := range lifecycleCases("start") {
 		t.Run(tt.name, func(t *testing.T) {
-			requireLifecycle(t, tt, "start", (*InitD).StartContext)
+			requireLifecycle(t, tt, (*InitD).StartContext)
 		})
 	}
 }
@@ -319,7 +220,7 @@ func Test_InitD_StartContext_Unit(t *testing.T) {
 func Test_InitD_StopContext_Unit(t *testing.T) {
 	for _, tt := range lifecycleCases("stop") {
 		t.Run(tt.name, func(t *testing.T) {
-			requireLifecycle(t, tt, "stop", (*InitD).StopContext)
+			requireLifecycle(t, tt, (*InitD).StopContext)
 		})
 	}
 }
@@ -327,7 +228,7 @@ func Test_InitD_StopContext_Unit(t *testing.T) {
 func Test_InitD_RestartContext_Unit(t *testing.T) {
 	for _, tt := range lifecycleCases("restart") {
 		t.Run(tt.name, func(t *testing.T) {
-			requireLifecycle(t, tt, "restart", (*InitD).RestartContext)
+			requireLifecycle(t, tt, (*InitD).RestartContext)
 		})
 	}
 }
@@ -335,7 +236,7 @@ func Test_InitD_RestartContext_Unit(t *testing.T) {
 func Test_InitD_EnableContext_Unit(t *testing.T) {
 	for _, tt := range lifecycleCases("enable") {
 		t.Run(tt.name, func(t *testing.T) {
-			requireLifecycle(t, tt, "enable", (*InitD).EnableContext)
+			requireLifecycle(t, tt, (*InitD).EnableContext)
 		})
 	}
 }
@@ -343,7 +244,67 @@ func Test_InitD_EnableContext_Unit(t *testing.T) {
 func Test_InitD_DisableContext_Unit(t *testing.T) {
 	for _, tt := range lifecycleCases("disable") {
 		t.Run(tt.name, func(t *testing.T) {
-			requireLifecycle(t, tt, "disable", (*InitD).DisableContext)
+			requireLifecycle(t, tt, (*InitD).DisableContext)
 		})
 	}
+}
+
+// The five methods share one implementation, so what matters most is that
+// each of them sends its own command and nothing else.
+func Test_InitD_Commands_Unit(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(*InitD, context.Context) error
+		want string
+	}{
+		{name: "start", call: (*InitD).StartContext, want: "start"},
+		{name: "stop", call: (*InitD).StopContext, want: "stop"},
+		{name: "restart", call: (*InitD).RestartContext, want: "restart"},
+		{name: "enable", call: (*InitD).EnableContext, want: "enable"},
+		{name: "disable", call: (*InitD).DisableContext, want: "disable"},
+	}
+
+	seen := make(map[string]bool)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &mockProcessor{}
+			i := &InitD{utility: m, target: "network"}
+
+			require.NoError(t, tt.call(i, context.Background()))
+			require.Len(t, m.calls, 1)
+			require.Equal(t, tt.want, m.calls[0].query.Command)
+			require.Equal(t, "network", m.calls[0].query.Target)
+
+			require.False(t, seen[m.calls[0].query.Command], "two methods send the same command")
+
+			seen[m.calls[0].query.Command] = true
+		})
+	}
+
+	t.Run("calls do not share state", func(t *testing.T) {
+		m := &mockProcessor{err: errProcessor}
+		i := &InitD{utility: m, target: "network"}
+
+		require.ErrorIs(t, i.StartContext(context.Background()), errProcessor)
+
+		m.err = nil
+
+		require.NoError(t, i.StopContext(context.Background()))
+		require.Len(t, m.calls, 2)
+		require.Equal(t, "start", m.calls[0].query.Command)
+		require.Equal(t, "stop", m.calls[1].query.Command)
+	})
+
+	t.Run("blank target is refused before the processor is used", func(t *testing.T) {
+		for _, tt := range tests {
+			m := &mockProcessor{}
+			i := &InitD{utility: m, target: " "}
+
+			err := tt.call(i, context.Background())
+
+			require.ErrorIs(t, err, ErrInvalidInput, tt.name)
+			require.Empty(t, m.calls, tt.name)
+		}
+	})
 }

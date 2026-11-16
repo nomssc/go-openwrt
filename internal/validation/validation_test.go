@@ -51,12 +51,12 @@ func Test_IsAlphanumeric_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, IsAlphanumeric(tt.in))
+			require.Equal(t, tt.want, IsBasic(tt.in))
 		})
 	}
 }
 
-func Test_IsAlphanumericWord_Unit(t *testing.T) {
+func Test_IsBasic_Unit(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
@@ -99,7 +99,7 @@ func Test_IsAlphanumericWord_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, IsAlphanumericWord(tt.in))
+			require.Equal(t, tt.want, IsAlphanumeric(tt.in))
 		})
 	}
 }

@@ -1,4 +1,4 @@
-package helpers
+package validation
 
 import "github.com/nomssc/go-openwrt/internal/validation"
 
@@ -9,7 +9,7 @@ func IsValidTarget(s string) bool {
 
 	for i, r := range s {
 		switch {
-		case validation.IsAlphanumeric(r):
+		case validation.IsBasic(r):
 		case i > 0 && (r == '.' || r == '-'):
 		default:
 			return false

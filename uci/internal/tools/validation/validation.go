@@ -1,4 +1,4 @@
-package helpers
+package validation
 
 import (
 	"github.com/nomssc/go-openwrt/internal/validation"
@@ -6,15 +6,15 @@ import (
 	"strings"
 )
 
-func IsValidPath(v []string) bool {
-	n := len(v)
+func IsValidKeys(parts []string) bool {
+	n := len(parts)
 
 	if n == 0 || n > 3 {
 		return false
 	}
 
 	if n >= 2 {
-		component := v[1]
+		component := parts[1]
 		m := len(component)
 
 		if m == 0 {
@@ -45,13 +45,13 @@ func IsValidPath(v []string) bool {
 				continue
 			}
 
-			if !validation.IsAlphanumeric(char) {
+			if !validation.IsBasic(char) {
 				return false
 			}
 		}
 	}
 
-	for i, part := range v {
+	for i, part := range parts {
 		if i == 1 {
 			continue
 		}
@@ -62,7 +62,7 @@ func IsValidPath(v []string) bool {
 			return false
 		}
 
-		if !validation.IsAlphanumericWord(part) {
+		if !validation.IsAlphanumeric(part) {
 			return false
 		}
 	}

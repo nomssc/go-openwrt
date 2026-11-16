@@ -9,73 +9,38 @@ package initd
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"github.com/nomssc/go-openwrt/initd/internal/helpers"
-	"github.com/nomssc/go-openwrt/initd/internal/run"
+	"strings"
+
+	"github.com/nomssc/go-openwrt/initd/internal/utility"
 	"github.com/nomssc/go-openwrt/internal/execution"
-	"github.com/nomssc/go-openwrt/tools/connection"
 )
 
-type Runner interface {
-	RunContext(ctx context.Context, command string, arguments ...string) (string, error)
+var (
+	ErrInvalidInput      = errors.New("invalid input")
+	ErrProcessingFailure = errors.New("processing failure")
+)
+
+type Processor interface {
+	ProcessContext(ctx context.Context, q utility.Query) (string, error)
 }
 
 type Connector interface {
-	Credentials() ([]string, error)
-	BuildRemote(arguments ...string) ([]string, error)
-}
-
-type ConnectionDefault struct {
-	*connection.ConnectionDefault
-}
-
-func NewConnectionDefault() *ConnectionDefault {
-	return &ConnectionDefault{connection.NewConnectionDefault()}
-}
-
-type ConnectionSSH struct {
-	*connection.ConnectionSSH
-}
-
-func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
-	return &ConnectionSSH{connection.NewConnectionSSH(user, address, port, key)}
+	Route() []string
+	PrepareRemote(arguments []string) []string
 }
 
 type InitD struct {
-	run        Runner
-	connection Connector
+	utility Processor
 
-	binary string
 	target string
 }
 
-func New(target string, conn Connector) *InitD {
-	if conn == nil {
-		panic(ErrInvalidConnection)
-	}
-
-	switch c := conn.(type) {
-	case *ConnectionDefault:
-		if c == nil {
-			panic(ErrInvalidConnection)
-		}
-	case *ConnectionSSH:
-		if c == nil {
-			panic(ErrInvalidConnection)
-		}
-	default:
-		panic(ErrInvalidConnection)
-	}
-
-	if !helpers.IsValidTarget(target) {
-		panic(ErrInvalidTarget)
-	}
-
+func New(target string, c Connector) *InitD {
 	initd := &InitD{
-		run:        run.New(execution.New()),
-		connection: conn,
+		utility: utility.New("/etc/init.d", c, execution.New()),
 
-		binary: "/etc/init.d",
 		target: target,
 	}
 
@@ -83,125 +48,38 @@ func New(target string, conn Connector) *InitD {
 }
 
 func (i *InitD) StartContext(ctx context.Context) error {
-	c, err := i.connection.Credentials()
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-	r, err := i.connection.BuildRemote(
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"start",
-	)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-
-	query := make([]string, 0, len(c)+len(r))
-	query = append(query, c...)
-	query = append(query, r...)
-
-	_, err = i.run.RunContext(ctx, query[0], query[1:]...)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedRunning, err)
-	}
-
-	return nil
+	return i.process(ctx, "start")
 }
 
 func (i *InitD) StopContext(ctx context.Context) error {
-	c, err := i.connection.Credentials()
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-	r, err := i.connection.BuildRemote(
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"stop",
-	)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-
-	query := make([]string, 0, len(c)+len(r))
-	query = append(query, c...)
-	query = append(query, r...)
-
-	_, err = i.run.RunContext(ctx, query[0], query[1:]...)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedRunning, err)
-	}
-
-	return nil
+	return i.process(ctx, "stop")
 }
 
 func (i *InitD) RestartContext(ctx context.Context) error {
-	c, err := i.connection.Credentials()
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-	r, err := i.connection.BuildRemote(
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"restart",
-	)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-
-	query := make([]string, 0, len(c)+len(r))
-	query = append(query, c...)
-	query = append(query, r...)
-
-	_, err = i.run.RunContext(ctx, query[0], query[1:]...)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedRunning, err)
-	}
-
-	return nil
+	return i.process(ctx, "restart")
 }
 
 func (i *InitD) EnableContext(ctx context.Context) error {
-	c, err := i.connection.Credentials()
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-	r, err := i.connection.BuildRemote(
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"enable",
-	)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-
-	query := make([]string, 0, len(c)+len(r))
-	query = append(query, c...)
-	query = append(query, r...)
-
-	_, err = i.run.RunContext(ctx, query[0], query[1:]...)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedRunning, err)
-	}
-
-	return nil
+	return i.process(ctx, "enable")
 }
 
 func (i *InitD) DisableContext(ctx context.Context) error {
-	c, err := i.connection.Credentials()
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
-	}
-	r, err := i.connection.BuildRemote(
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"disable",
-	)
-	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedConnecting, err)
+	return i.process(ctx, "disable")
+}
+
+func (i *InitD) process(ctx context.Context, command string) error {
+	if strings.TrimSpace(i.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
 
-	query := make([]string, 0, len(c)+len(r))
-	query = append(query, c...)
-	query = append(query, r...)
+	q := utility.Query{
+		Target:  i.target,
+		Command: command,
+	}
 
-	_, err = i.run.RunContext(ctx, query[0], query[1:]...)
+	_, err := i.utility.ProcessContext(ctx, q)
 	if err != nil {
-		return fmt.Errorf("%w. %w", ErrFailedRunning, err)
+		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
 
 	return nil

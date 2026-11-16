@@ -3,1659 +3,909 @@ package uci
 import (
 	"context"
 	"errors"
-	"github.com/nomssc/go-openwrt/internal/execution"
-	"github.com/nomssc/go-openwrt/uci/internal/conversion"
-	"github.com/nomssc/go-openwrt/uci/internal/models"
-	"github.com/nomssc/go-openwrt/uci/internal/run"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nomssc/go-openwrt/internal/execution"
+	"github.com/nomssc/go-openwrt/uci/internal/utility"
 )
 
-// Compile-time checks that the mocks satisfy the interfaces used by UCI.
-var (
-	_ Runner    = (*mockRunner)(nil)
-	_ Connector = (*mockConnector)(nil)
-	_ Converter = (*mockConverter)(nil)
-)
-
-// ErrMock is the cause injected into mocks to make them fail.
-var errMock = errors.New("mock: boom")
-
-// CredsSSH is a typical non-empty credentials list returned by a mocked connector.
-var credsSSH = []string{"ssh", "-T", "root@10.0.0.1"}
-
-// ExecCall is a single recorded call of mockRunner.RunContext.
-type execCall struct {
-	command   string
-	arguments []string
-}
-
-// Call is a short constructor for execCall.
-func call(command string, arguments ...string) execCall {
-	return execCall{command: command, arguments: arguments}
-}
-
-// MockExecResult is the canned answer of one mockRunner.RunContext call.
-type mockExecResult struct {
-	output string
-	err    error
-}
-
-// MockRunner records every call and replays the configured results in order.
-// Calls beyond the configured results succeed with an empty output.
-type mockRunner struct {
-	results []mockExecResult
-
-	calls    []execCall
-	contexts []context.Context
-}
-
-func (m *mockRunner) RunContext(ctx context.Context, command string, arguments ...string) (string, error) {
-	m.contexts = append(m.contexts, ctx)
-	m.calls = append(m.calls, execCall{command: command, arguments: append([]string(nil), arguments...)})
-
-	i := len(m.calls) - 1
-	if i < len(m.results) {
-		return m.results[i].output, m.results[i].err
-	}
-
-	return "", nil
-}
-
-// MockConnector behaves like ConnectionDefault but is observable and can fail.
-// Sanitize wraps the value in angle brackets so that tests can see that the
-// value went through the connector.
-type mockConnector struct {
-	credentials    []string
-	credentialsErr error
-	sanitizeErr    error
-	buildErr       error
-	delimit        string
-
-	credentialsCalls int
-	sanitized        []string
-	remotes          [][]string
-	delimitCalls     int
-}
-
-func (m *mockConnector) Credentials() ([]string, error) {
-	m.credentialsCalls++
-
-	if m.credentialsErr != nil {
-		return nil, m.credentialsErr
-	}
-
-	return m.credentials, nil
-}
-
-func (m *mockConnector) BuildRemote(arguments ...string) ([]string, error) {
-	m.remotes = append(m.remotes, append([]string(nil), arguments...))
-
-	if m.buildErr != nil {
-		return nil, m.buildErr
-	}
-
-	return append([]string(nil), arguments...), nil
-}
-
-func (m *mockConnector) Sanitize(value string) (string, error) {
-	m.sanitized = append(m.sanitized, value)
-
-	if m.sanitizeErr != nil {
-		return "", m.sanitizeErr
-	}
-
-	return "<" + value + ">", nil
-}
-
-func (m *mockConnector) Delimit() string {
-	m.delimitCalls++
-
-	return m.delimit
-}
-
-// MockConverter returns the configured results and records the raw inputs.
-type mockConverter struct {
-	poly      *models.Poly
-	polyErr   error
-	values    []string
-	valuesErr error
-
-	polyInputs   []string
-	valuesInputs []string
-}
-
-func (m *mockConverter) ToPoly(raw string) (*models.Poly, error) {
-	m.polyInputs = append(m.polyInputs, raw)
-
-	return m.poly, m.polyErr
-}
-
-func (m *mockConverter) ToType(_ string) ([]string, error) {
-	return nil, nil
-}
-
-func (m *mockConverter) ToValues(raw string) ([]string, error) {
-	m.valuesInputs = append(m.valuesInputs, raw)
-
-	return m.values, m.valuesErr
-}
-
-// TestContext returns a context that carries a marker, so that tests can check
-// that exactly this context reaches the executor.
 type ctxKey struct{}
 
-func testContext() context.Context {
-	return context.WithValue(context.Background(), ctxKey{}, "marker")
+type processCall struct {
+	ctx   context.Context
+	query utility.Query
 }
 
-// NewMockedUCI builds a UCI whose collaborators are all mocks.
-func newMockedUCI(target string, autocommit bool, exec *mockRunner, conn *mockConnector, conv *mockConverter) *UCI {
-	return &UCI{
-		run:        exec,
-		connection: conn,
-		conversion: conv,
+// MockProcessor records every call and answers with the configured result.
+type mockProcessor struct {
+	out   string
+	err   error
+	calls []processCall
+}
 
-		autocommit: autocommit,
+func (m *mockProcessor) ProcessContext(ctx context.Context, q utility.Query) (string, error) {
+	q.Keys = append([]string(nil), q.Keys...)
 
-		binary: "uci",
-		target: target,
+	m.calls = append(m.calls, processCall{ctx: ctx, query: q})
+
+	return m.out, m.err
+}
+
+// Sentinels are all the errors that the package answers with itself. A case
+// names the ones it expects, and every other one must be absent.
+var sentinels = []error{ErrInvalidInput, ErrProcessingFailure, ErrEmptyResult}
+
+func requireOnly(t *testing.T, err error, want ...error) {
+	t.Helper()
+
+	for _, s := range sentinels {
+		var wanted bool
+
+		for _, w := range want {
+			if errors.Is(w, s) {
+				wanted = true
+			}
+		}
+
+		if wanted {
+			require.ErrorIs(t, err, s)
+		} else {
+			require.NotErrorIs(t, err, s)
+		}
 	}
 }
 
-// RequireErrs asserts that err is nil when want is empty, otherwise that err
-// matches every error in want.
-func requireErrs(t *testing.T, err error, want []error) {
+// BlankTargets are refused by every method before anything else happens.
+var blankTargets = []string{"", " ", "   ", "\t", "\n", " \t\n"}
+
+func Test_New_Unit(t *testing.T) {
+	c := NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
+
+	tests := []struct {
+		name   string
+		target string
+		conn   Connector
+	}{
+		// Valid
+		{name: "default connection", target: "network", conn: NewConnectionDefault()},
+		{name: "ssh connection", target: "network", conn: c},
+		{name: "another config", target: "firewall", conn: c},
+
+		// New only stores what it is given: the methods refuse an unusable target
+		{name: "empty target is not checked", target: "", conn: c},
+		{name: "whitespace target is not checked", target: " ", conn: c},
+		{name: "unsafe target is not checked", target: "a'; reboot #", conn: c},
+		{name: "nil connection is not checked", target: "network", conn: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *UCI
+
+			require.NotPanics(t, func() { got = New(tt.target, tt.conn) })
+
+			require.NotNil(t, got)
+			require.Equal(t, tt.target, got.target)
+			require.Equal(t, utility.New("uci", tt.conn, execution.New()), got.utility)
+		})
+	}
+}
+
+var errProcessor = errors.New("processor failed")
+
+// PathCase holds what a method has to hand to the processor, or the error that
+// it has to answer with instead.
+type pathCase struct {
+	name string
+
+	target string
+	path   []string
+
+	wantQuery utility.Query
+	wantErrs  []error
+	wantSub   string
+}
+
+// PathCases is shared by Commit and Revert, because they differ only in the
+// command that is sent.
+func pathCases(command string) []pathCase {
+	q := func(keys ...string) utility.Query { return utility.Query{Command: command, Keys: keys} }
+
+	return []pathCase{
+		// Valid
+		{name: "no path", target: "network", path: nil, wantQuery: q("network")},
+		{name: "empty path", target: "network", path: []string{}, wantQuery: q("network")},
+		{name: "section", target: "network", path: []string{"lan"}, wantQuery: q("network", "lan")},
+		{name: "section and option", target: "network", path: []string{"lan", "proto"}, wantQuery: q("network", "lan", "proto")},
+		{name: "another target", target: "firewall", path: []string{"@rule[0]"}, wantQuery: q("firewall", "@rule[0]")},
+		{name: "path is not checked here", target: "network", path: []string{"", "a b"}, wantQuery: q("network", "", "a b")},
+
+		// Invalid: path
+		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "four parts", target: "network", path: []string{"a", "b", "c", "d"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+	}
+}
+
+func requireWrite(t *testing.T, tt pathCase, call func(*UCI, context.Context, ...string) error) {
 	t.Helper()
 
-	if len(want) == 0 {
+	m := &mockProcessor{out: "ignored output"}
+	u := &UCI{utility: m, target: tt.target}
+
+	ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
+
+	err := noPanic(t, func() error { return call(u, ctx, tt.path...) })
+
+	if len(tt.wantErrs) == 0 {
 		require.NoError(t, err)
+		require.Len(t, m.calls, 1)
+		require.Equal(t, tt.wantQuery, m.calls[0].query)
+		require.Same(t, ctx, m.calls[0].ctx)
 
 		return
 	}
 
-	for _, w := range want {
-		require.ErrorIs(t, err, w)
+	require.Error(t, err)
+	requireOnly(t, err, tt.wantErrs...)
+
+	if tt.wantSub != "" {
+		require.Contains(t, err.Error(), tt.wantSub)
 	}
+
+	require.Empty(t, m.calls)
 }
 
-// RequireContexts asserts that every recorded executor call received ctx.
-func requireContexts(t *testing.T, ctx context.Context, exec *mockRunner) {
+func requireWriteTargetsAndFailures(t *testing.T, command string, call func(*UCI, context.Context, ...string) error) {
 	t.Helper()
 
-	for _, got := range exec.contexts {
-		require.Equal(t, ctx, got)
-	}
-}
+	t.Run("blank target", func(t *testing.T) {
+		for _, target := range blankTargets {
+			m := &mockProcessor{}
+			u := &UCI{utility: m, target: target}
 
-func Test_New_Unit(t *testing.T) {
-	defaultConn := NewConnectionDefault()
-	sshConn := NewConnectionSSH("root", "192.168.1.1", 22, "/k")
+			err := call(u, context.Background(), "lan")
 
-	tests := []struct {
-		name      string
-		target    string
-		conn      Connector
-		config    Config
-		wantPanic error
-	}{
-		// Valid
-		{name: "default connection", target: "network", conn: defaultConn},
-		{name: "ssh connection", target: "network", conn: sshConn},
-		{name: "target with underscore and digits", target: "my_cfg1", conn: defaultConn},
-		{name: "commit automatically", target: "network", conn: defaultConn, config: Config{CommitAutomatically: true}},
+			require.ErrorIs(t, err, ErrInvalidInput, "target %q", target)
+			require.Contains(t, err.Error(), "unusable target")
+			requireOnly(t, err, ErrInvalidInput)
+			require.Empty(t, m.calls)
+		}
+	})
 
-		// Invalid: connection
-		{name: "nil connection", target: "network", conn: nil, wantPanic: ErrInvalidConnection},
-		{name: "unsupported connection type", target: "network", conn: &mockConnector{}, wantPanic: ErrInvalidConnection},
-		{name: "invalid connection wins over invalid target", target: "", conn: &mockConnector{}, wantPanic: ErrInvalidConnection},
+	t.Run("target is checked before the path", func(t *testing.T) {
+		m := &mockProcessor{}
+		u := &UCI{utility: m, target: ""}
 
-		// Invalid: target
-		{name: "empty target", target: "", conn: defaultConn, wantPanic: ErrInvalidTarget},
-		{name: "whitespace target", target: " ", conn: defaultConn, wantPanic: ErrInvalidTarget},
-		{name: "target with dash", target: "net-work", conn: defaultConn, wantPanic: ErrInvalidTarget},
-		{name: "target with space", target: "net work", conn: defaultConn, wantPanic: ErrInvalidTarget},
-		{name: "target with dot", target: "network.lan", conn: defaultConn, wantPanic: ErrInvalidTarget},
-		{name: "target with at sign", target: "@network", conn: defaultConn, wantPanic: ErrInvalidTarget},
-		{name: "target with non-ascii", target: "réseau", conn: defaultConn, wantPanic: ErrInvalidTarget},
-	}
+		err := call(u, context.Background(), "a", "b", "c")
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.wantPanic != nil {
-				require.PanicsWithValue(t, tt.wantPanic, func() {
-					New(tt.target, tt.conn, tt.config)
-				})
+		require.ErrorIs(t, err, ErrInvalidInput)
+		require.Contains(t, err.Error(), "unusable target")
+	})
 
-				return
-			}
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
 
-			got := New(tt.target, tt.conn, tt.config)
+		err := call(u, context.Background(), "lan")
 
-			require.NotNil(t, got)
-			require.Equal(t, tt.conn, got.connection)
-			require.Equal(t, run.New(execution.New()), got.run)
-			require.Equal(t, conversion.New(), got.conversion)
-			require.Equal(t, tt.config.CommitAutomatically, got.autocommit)
-			require.Equal(t, "uci", got.binary)
-			require.Equal(t, tt.target, got.target)
-		})
-	}
+		require.Error(t, err)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+		require.Len(t, m.calls, 1)
+		require.Equal(t, command, m.calls[0].query.Command)
+	})
+
+	t.Run("errors of the utility are kept", func(t *testing.T) {
+		for _, want := range []error{utility.ErrNotExistingRecord, utility.ErrRejectedOperation, utility.ErrMalformedFile, execution.ErrConnectionImpossible} {
+			u := &UCI{utility: &mockProcessor{err: want}, target: "network"}
+
+			err := call(u, context.Background(), "lan")
+
+			requireOnly(t, err, ErrProcessingFailure)
+			require.ErrorIs(t, err, want)
+		}
+	})
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 2)
+		path[0] = "lan"
+
+		m := &mockProcessor{}
+		u := &UCI{utility: m, target: "network"}
+
+		require.NoError(t, call(u, context.Background(), path...))
+		require.Equal(t, []string{"lan"}, path)
+		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"lan", ""}, path[:2], "the spare room of the caller must stay untouched")
+	})
 }
 
 func Test_UCI_CommitContext_Unit(t *testing.T) {
-	tests := []struct {
-		name        string
-		target      string
-		autocommit  bool
-		conn        *mockConnector
-		exec        *mockRunner
-		wantRemotes [][]string
-		wantCalls   []execCall
-		wantErrs    []error
-	}{
-		// Valid
-		{
-			name:        "without credentials",
-			target:      "network",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "commit", "network"}},
-			wantCalls:   []execCall{call("uci", "commit", "network")},
-		},
-		{
-			name:        "with credentials",
-			target:      "network",
-			conn:        &mockConnector{credentials: credsSSH},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "commit", "network"}},
-			wantCalls:   []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "commit", "network")},
-		},
-		{
-			name:        "another target",
-			target:      "firewall",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "commit", "firewall"}},
-			wantCalls:   []execCall{call("uci", "commit", "firewall")},
-		},
-		{
-			name:        "autocommit does not commit twice",
-			target:      "network",
-			autocommit:  true,
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "commit", "network"}},
-			wantCalls:   []execCall{call("uci", "commit", "network")},
-		},
-		{
-			name:        "output of the command is ignored",
-			target:      "network",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "ignored"}}},
-			wantRemotes: [][]string{{"uci", "commit", "network"}},
-			wantCalls:   []execCall{call("uci", "commit", "network")},
-		},
-
-		// Invalid
-		{
-			name:     "credentials fail",
-			target:   "network",
-			conn:     &mockConnector{credentialsErr: errMock},
-			exec:     &mockRunner{},
-			wantErrs: []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "building the remote fails",
-			target:      "network",
-			conn:        &mockConnector{buildErr: errMock},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "commit", "network"}},
-			wantErrs:    []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "execution fails",
-			target:      "network",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantRemotes: [][]string{{"uci", "commit", "network"}},
-			wantCalls:   []execCall{call("uci", "commit", "network")},
-			wantErrs:    []error{ErrFailedRunning, errMock},
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range pathCases("commit") {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI(tt.target, tt.autocommit, tt.exec, tt.conn, &mockConverter{})
-
-			err := u.CommitContext(ctx)
-
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			requireContexts(t, ctx, tt.exec)
+			requireWrite(t, tt, (*UCI).CommitContext)
 		})
 	}
+
+	requireWriteTargetsAndFailures(t, "commit", (*UCI).CommitContext)
 }
 
 func Test_UCI_RevertContext_Unit(t *testing.T) {
-	tests := []struct {
-		name        string
-		target      string
-		autocommit  bool
-		conn        *mockConnector
-		exec        *mockRunner
-		wantRemotes [][]string
-		wantCalls   []execCall
-		wantErrs    []error
-	}{
-		// Valid
-		{
-			name:        "without credentials",
-			target:      "network",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "revert", "network"}},
-			wantCalls:   []execCall{call("uci", "revert", "network")},
-		},
-		{
-			name:        "with credentials",
-			target:      "network",
-			conn:        &mockConnector{credentials: credsSSH},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "revert", "network"}},
-			wantCalls:   []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "revert", "network")},
-		},
-		{
-			name:        "another target",
-			target:      "firewall",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "revert", "firewall"}},
-			wantCalls:   []execCall{call("uci", "revert", "firewall")},
-		},
-		{
-			name:        "autocommit does not commit after revert",
-			target:      "network",
-			autocommit:  true,
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "revert", "network"}},
-			wantCalls:   []execCall{call("uci", "revert", "network")},
-		},
-		{
-			name:        "output of the command is ignored",
-			target:      "network",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "ignored"}}},
-			wantRemotes: [][]string{{"uci", "revert", "network"}},
-			wantCalls:   []execCall{call("uci", "revert", "network")},
-		},
-
-		// Invalid
-		{
-			name:     "credentials fail",
-			target:   "network",
-			conn:     &mockConnector{credentialsErr: errMock},
-			exec:     &mockRunner{},
-			wantErrs: []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "building the remote fails",
-			target:      "network",
-			conn:        &mockConnector{buildErr: errMock},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "revert", "network"}},
-			wantErrs:    []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "execution fails",
-			target:      "network",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantRemotes: [][]string{{"uci", "revert", "network"}},
-			wantCalls:   []execCall{call("uci", "revert", "network")},
-			wantErrs:    []error{ErrFailedRunning, errMock},
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range pathCases("revert") {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI(tt.target, tt.autocommit, tt.exec, tt.conn, &mockConverter{})
-
-			err := u.RevertContext(ctx)
-
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			requireContexts(t, ctx, tt.exec)
+			requireWrite(t, tt, (*UCI).RevertContext)
 		})
 	}
+
+	requireWriteTargetsAndFailures(t, "revert", (*UCI).RevertContext)
 }
 
 func Test_UCI_AddContext_Unit(t *testing.T) {
 	tests := []struct {
-		name        string
-		ctype       string
-		autocommit  bool
-		conn        *mockConnector
-		exec        *mockRunner
-		conv        *mockConverter
-		want        string
-		wantRemotes [][]string
-		wantCalls   []execCall
-		wantRaw     []string
-		wantErrs    []error
+		name string
+
+		target string
+		stype  string
+		out    string
+
+		want     string
+		wantErrs []error
+		wantSub  string
+		noCall   bool
 	}{
 		// Valid
-		{
-			name:        "adds an anonymous section",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "cfg0292bd"}}},
-			conv:        &mockConverter{values: []string{"cfg0292bd"}},
-			want:        "cfg0292bd",
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"cfg0292bd"},
-		},
-		{
-			name:        "with credentials",
-			ctype:       "interface",
-			conn:        &mockConnector{credentials: credsSSH},
-			exec:        &mockRunner{results: []mockExecResult{{output: "cfg1"}}},
-			conv:        &mockConverter{values: []string{"cfg1"}},
-			want:        "cfg1",
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "add", "network", "interface")},
-			wantRaw:     []string{"cfg1"},
-		},
-		{
-			name:        "type with underscore and digits",
-			ctype:       "wifi_iface2",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "cfg1"}}},
-			conv:        &mockConverter{values: []string{"cfg1"}},
-			want:        "cfg1",
-			wantRemotes: [][]string{{"uci", "add", "network", "wifi_iface2"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "wifi_iface2")},
-			wantRaw:     []string{"cfg1"},
-		},
-		{
-			name:        "returns the first converted value",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "a b"}}},
-			conv:        &mockConverter{values: []string{"a", "b"}},
-			want:        "a",
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"a b"},
-		},
-		{
-			name:        "raw output reaches the converter untouched",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: " cfg1\n"}}},
-			conv:        &mockConverter{values: []string{"cfg1"}},
-			want:        "cfg1",
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{" cfg1\n"},
-		},
-		{
-			name:       "autocommit commits after adding",
-			ctype:      "interface",
-			autocommit: true,
-			conn:       &mockConnector{},
-			exec:       &mockRunner{results: []mockExecResult{{output: "cfg1"}, {}}},
-			conv:       &mockConverter{values: []string{"cfg1"}},
-			want:       "cfg1",
-			wantRemotes: [][]string{
-				{"uci", "add", "network", "interface"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "add", "network", "interface"),
-				call("uci", "commit", "network"),
-			},
-			wantRaw: []string{"cfg1"},
-		},
+		{name: "section name", target: "network", stype: "interface", out: "cfg01e63b\n", want: "cfg01e63b"},
+		{name: "section name without a new line", target: "network", stype: "interface", out: "cfg01e63b", want: "cfg01e63b"},
+		{name: "section name with spaces around", target: "network", stype: "interface", out: "  cfg01e63b  \n\n", want: "cfg01e63b"},
+		{name: "quoted section name", target: "network", stype: "interface", out: "'cfg01e63b'\n", want: "cfg01e63b"},
+		{name: "another type", target: "firewall", stype: "rule", out: "cfg0292bd\n", want: "cfg0292bd"},
+		{name: "type is not checked here", target: "network", stype: "a b", out: "cfg01e63b", want: "cfg01e63b"},
+
+		// Invalid: target
+		{name: "empty target", target: "", stype: "interface", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "whitespace target", target: " \t\n", stype: "interface", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
 
 		// Invalid: type
-		{name: "empty type", ctype: "", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidType}},
-		{name: "whitespace type", ctype: " ", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidType}},
-		{name: "type with dash", ctype: "wifi-iface", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidType}},
-		{name: "type with space", ctype: "wifi iface", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidType}},
-		{name: "type with dot", ctype: "wifi.iface", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidType}},
-		{name: "type with trailing newline", ctype: "interface\n", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidType}},
-		{
-			name:       "forbidden type with autocommit does nothing",
-			ctype:      "wifi-iface",
-			autocommit: true,
-			conn:       &mockConnector{},
-			exec:       &mockRunner{},
-			conv:       &mockConverter{},
-			wantErrs:   []error{ErrForbidType},
-		},
+		{name: "empty type", target: "network", stype: "", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type", noCall: true},
+		{name: "whitespace type", target: "network", stype: " \t\n", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type", noCall: true},
+		{name: "target is checked before the type", target: "", stype: "", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
 
-		// Invalid: collaborators
-		{
-			name:     "credentials fail",
-			ctype:    "interface",
-			conn:     &mockConnector{credentialsErr: errMock},
-			exec:     &mockRunner{},
-			conv:     &mockConverter{},
-			wantErrs: []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "building the remote fails",
-			ctype:       "interface",
-			conn:        &mockConnector{buildErr: errMock},
-			exec:        &mockRunner{},
-			conv:        &mockConverter{},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantErrs:    []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "execution fails",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{err: errMock}}},
-			conv:        &mockConverter{},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantErrs:    []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:        "conversion fails",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "garbage"}}},
-			conv:        &mockConverter{valuesErr: errMock},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"garbage"},
-			wantErrs:    []error{ErrFailedConverting, errMock},
-		},
-		{
-			name:        "conversion returns no values",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "cfg1"}}},
-			conv:        &mockConverter{values: nil},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"cfg1"},
-			wantErrs:    []error{ErrFailedConverting},
-		},
-		{
-			name:        "conversion returns an empty list",
-			ctype:       "interface",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "cfg1"}}},
-			conv:        &mockConverter{values: []string{}},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"cfg1"},
-			wantErrs:    []error{ErrFailedConverting},
-		},
-		{
-			name:        "conversion returns no values with autocommit and does not commit",
-			ctype:       "interface",
-			autocommit:  true,
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "cfg1"}}},
-			conv:        &mockConverter{values: nil},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"cfg1"},
-			wantErrs:    []error{ErrFailedConverting},
-		},
-		{
-			name:        "conversion fails with autocommit and does not commit",
-			ctype:       "interface",
-			autocommit:  true,
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "garbage"}}},
-			conv:        &mockConverter{valuesErr: errMock},
-			wantRemotes: [][]string{{"uci", "add", "network", "interface"}},
-			wantCalls:   []execCall{call("uci", "add", "network", "interface")},
-			wantRaw:     []string{"garbage"},
-			wantErrs:    []error{ErrFailedConverting, errMock},
-		},
-		{
-			name:       "commit fails after adding",
-			ctype:      "interface",
-			autocommit: true,
-			conn:       &mockConnector{},
-			exec:       &mockRunner{results: []mockExecResult{{output: "cfg1"}, {err: errMock}}},
-			conv:       &mockConverter{values: []string{"cfg1"}},
-			wantRemotes: [][]string{
-				{"uci", "add", "network", "interface"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "add", "network", "interface"),
-				call("uci", "commit", "network"),
-			},
-			wantRaw:  []string{"cfg1"},
-			wantErrs: []error{ErrFailedRunning, errMock},
-		},
+		// Invalid: result
+		{name: "no output", target: "network", stype: "interface", out: "", wantErrs: []error{ErrEmptyResult}, wantSub: "no section name"},
+		{name: "whitespace output", target: "network", stype: "interface", out: " \n\t\n", wantErrs: []error{ErrEmptyResult}, wantSub: "no section name"},
+		{name: "empty quotes", target: "network", stype: "interface", out: "''\n", wantErrs: []error{ErrEmptyResult}, wantSub: "no section name"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", tt.autocommit, tt.exec, tt.conn, tt.conv)
+			m := &mockProcessor{out: tt.out}
+			u := &UCI{utility: m, target: tt.target}
 
-			got, err := u.AddContext(ctx, tt.ctype)
+			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.want, got)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			require.Equal(t, tt.wantRaw, tt.conv.valuesInputs)
-			requireContexts(t, ctx, tt.exec)
+			got := ""
+			err := noPanic(t, func() error {
+				var err error
+
+				got, err = u.AddContext(ctx, tt.stype)
+
+				return err
+			})
+
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
+				require.Len(t, m.calls, 1)
+				require.Equal(t, utility.Query{Command: "add", Keys: []string{tt.target}, Value: tt.stype}, m.calls[0].query)
+				require.Same(t, ctx, m.calls[0].ctx)
+
+				return
+			}
+
+			require.Error(t, err)
+			require.Equal(t, "", got)
+			requireOnly(t, err, tt.wantErrs...)
+			require.Contains(t, err.Error(), tt.wantSub)
+
+			if tt.noCall {
+				require.Empty(t, m.calls)
+			} else {
+				require.Len(t, m.calls, 1)
+			}
 		})
 	}
+
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{out: "cfg01e63b", err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
+
+		got, err := u.AddContext(context.Background(), "interface")
+
+		require.Error(t, err)
+		require.Equal(t, "", got)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+	})
+}
+
+// ListCase is shared by AddList and DeleteList, because they differ only in
+// the command that is sent.
+type listCase struct {
+	name string
+
+	target string
+	path   []string
+	value  string
+
+	wantQuery utility.Query
+	wantErrs  []error
+	wantSub   string
+}
+
+func listCases(command string) []listCase {
+	q := func(value string, keys ...string) utility.Query {
+		return utility.Query{Command: command, Keys: keys, Value: value, UseEquality: true}
+	}
+
+	return []listCase{
+		// Valid
+		{name: "usual values", target: "network", path: []string{"lan", "dns"}, value: "8.8.8.8", wantQuery: q("8.8.8.8", "network", "lan", "dns")},
+		{name: "another target", target: "firewall", path: []string{"@zone[0]", "network"}, value: "wan", wantQuery: q("wan", "firewall", "@zone[0]", "network")},
+		{name: "value with spaces", target: "network", path: []string{"lan", "dns"}, value: "a b", wantQuery: q("a b", "network", "lan", "dns")},
+		{name: "value with spaces around is kept", target: "network", path: []string{"lan", "dns"}, value: "  a  ", wantQuery: q("  a  ", "network", "lan", "dns")},
+		{name: "value with quotes", target: "network", path: []string{"lan", "dns"}, value: "it's", wantQuery: q("it's", "network", "lan", "dns")},
+		{name: "value is not checked here", target: "network", path: []string{"lan", "dns"}, value: "a'; reboot #", wantQuery: q("a'; reboot #", "network", "lan", "dns")},
+
+		// Invalid: target
+		{name: "empty target", target: "", path: []string{"lan", "dns"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "whitespace target", target: " ", path: []string{"lan", "dns"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+
+		// Invalid: path
+		{name: "nil path", target: "network", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", target: "network", path: []string{}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "one part", target: "network", path: []string{"lan"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "three parts", target: "network", path: []string{"lan", "dns", "x"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+
+		// Invalid: value
+		{name: "empty value", target: "network", path: []string{"lan", "dns"}, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
+		{name: "whitespace value", target: "network", path: []string{"lan", "dns"}, value: " \t\n", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
+
+		// Invalid: order of the checks
+		{name: "target is checked before the path", target: "", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "path is checked before the value", target: "network", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+	}
+}
+
+func requireList(t *testing.T, command string, call func(*UCI, context.Context, []string, string) error) {
+	t.Helper()
+
+	for _, tt := range listCases(command) {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &mockProcessor{out: "ignored output"}
+			u := &UCI{utility: m, target: tt.target}
+
+			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
+
+			err := noPanic(t, func() error { return call(u, ctx, tt.path, tt.value) })
+
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Len(t, m.calls, 1)
+				require.Equal(t, tt.wantQuery, m.calls[0].query)
+				require.Same(t, ctx, m.calls[0].ctx)
+
+				return
+			}
+
+			require.Error(t, err)
+			requireOnly(t, err, tt.wantErrs...)
+			require.Contains(t, err.Error(), tt.wantSub)
+			require.Empty(t, m.calls)
+		})
+	}
+
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
+
+		err := call(u, context.Background(), []string{"lan", "dns"}, "x")
+
+		require.Error(t, err)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+		require.Len(t, m.calls, 1)
+	})
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 2, 3)
+		path[0], path[1] = "lan", "dns"
+
+		m := &mockProcessor{}
+		u := &UCI{utility: m, target: "network"}
+
+		require.NoError(t, call(u, context.Background(), path, "x"))
+		require.Equal(t, []string{"lan", "dns", ""}, path[:3])
+		require.Equal(t, []string{"network", "lan", "dns"}, m.calls[0].query.Keys)
+	})
 }
 
 func Test_UCI_AddListContext_Unit(t *testing.T) {
-	tests := []struct {
-		name          string
-		component     string
-		option        string
-		value         string
-		autocommit    bool
-		conn          *mockConnector
-		exec          *mockRunner
-		wantSanitized []string
-		wantRemotes   [][]string
-		wantCalls     []execCall
-		wantErrs      []error
-	}{
-		// Valid
-		{
-			name:          "adds a value",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("uci", "add_list", "network.lan.dns=<8.8.8.8>")},
-		},
-		{
-			name:          "with credentials",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{credentials: credsSSH},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "add_list", "network.lan.dns=<8.8.8.8>")},
-		},
-		{
-			name:          "anonymous section",
-			component:     "@rule[0]",
-			option:        "src",
-			value:         "wan",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"wan"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.@rule[0].src=<wan>"}},
-			wantCalls:     []execCall{call("uci", "add_list", "network.@rule[0].src=<wan>")},
-		},
-		{
-			name:          "value is not trimmed",
-			component:     "lan",
-			option:        "dns",
-			value:         "  a b  ",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"  a b  "},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<  a b  >"}},
-			wantCalls:     []execCall{call("uci", "add_list", "network.lan.dns=<  a b  >")},
-		},
-		{
-			name:          "value with a quote reaches the connector raw",
-			component:     "lan",
-			option:        "dns",
-			value:         "it's",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"it's"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<it's>"}},
-			wantCalls:     []execCall{call("uci", "add_list", "network.lan.dns=<it's>")},
-		},
-		{
-			name:          "autocommit commits after adding",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{}, {}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes: [][]string{
-				{"uci", "add_list", "network.lan.dns=<8.8.8.8>"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "add_list", "network.lan.dns=<8.8.8.8>"),
-				call("uci", "commit", "network"),
-			},
-		},
-
-		// Invalid: path
-		{name: "empty component", component: "", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with dash", component: "la-n", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with space", component: "la n", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "broken anonymous component", component: "@rule[x]", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "empty option", component: "lan", option: "", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dash", component: "lan", option: "d-ns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dot", component: "lan", option: "d.ns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "forbidden path with autocommit does nothing", component: "la-n", option: "dns", value: "v", autocommit: true, conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: value
-		{name: "empty value", component: "lan", option: "dns", value: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidValue}},
-		{name: "whitespace value", component: "lan", option: "dns", value: " \t\n", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidValue}},
-		{name: "forbidden path wins over empty value", component: "la-n", option: "dns", value: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: collaborators
-		{
-			name:      "credentials fail",
-			component: "lan",
-			option:    "dns",
-			value:     "8.8.8.8",
-			conn:      &mockConnector{credentialsErr: errMock},
-			exec:      &mockRunner{},
-			wantErrs:  []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "sanitizing fails",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{sanitizeErr: errMock},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantErrs:      []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "building the remote fails",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{buildErr: errMock},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<8.8.8.8>"}},
-			wantErrs:      []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "execution fails",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("uci", "add_list", "network.lan.dns=<8.8.8.8>")},
-			wantErrs:      []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:          "execution fails with autocommit and does not commit",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "add_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("uci", "add_list", "network.lan.dns=<8.8.8.8>")},
-			wantErrs:      []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:          "commit fails after adding",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{}, {err: errMock}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes: [][]string{
-				{"uci", "add_list", "network.lan.dns=<8.8.8.8>"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "add_list", "network.lan.dns=<8.8.8.8>"),
-				call("uci", "commit", "network"),
-			},
-			wantErrs: []error{ErrFailedRunning, errMock},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", tt.autocommit, tt.exec, tt.conn, &mockConverter{})
-
-			err := u.AddListContext(ctx, tt.component, tt.option, tt.value)
-
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.wantSanitized, tt.conn.sanitized)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			requireContexts(t, ctx, tt.exec)
-		})
-	}
+	requireList(t, "add_list", (*UCI).AddListContext)
 }
 
 func Test_UCI_DeleteListContext_Unit(t *testing.T) {
-	tests := []struct {
-		name          string
-		component     string
-		option        string
-		value         string
-		autocommit    bool
-		conn          *mockConnector
-		exec          *mockRunner
-		wantSanitized []string
-		wantRemotes   [][]string
-		wantCalls     []execCall
-		wantErrs      []error
-	}{
-		// Valid
-		{
-			name:          "deletes a value",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("uci", "del_list", "network.lan.dns=<8.8.8.8>")},
-		},
-		{
-			name:          "with credentials",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{credentials: credsSSH},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "del_list", "network.lan.dns=<8.8.8.8>")},
-		},
-		{
-			name:          "anonymous section",
-			component:     "@rule[0]",
-			option:        "src",
-			value:         "wan",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"wan"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.@rule[0].src=<wan>"}},
-			wantCalls:     []execCall{call("uci", "del_list", "network.@rule[0].src=<wan>")},
-		},
-		{
-			name:          "value is not trimmed",
-			component:     "lan",
-			option:        "dns",
-			value:         "  a b  ",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"  a b  "},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<  a b  >"}},
-			wantCalls:     []execCall{call("uci", "del_list", "network.lan.dns=<  a b  >")},
-		},
-		{
-			name:          "value with a quote reaches the connector raw",
-			component:     "lan",
-			option:        "dns",
-			value:         "it's",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"it's"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<it's>"}},
-			wantCalls:     []execCall{call("uci", "del_list", "network.lan.dns=<it's>")},
-		},
-		{
-			name:          "autocommit commits after deleting",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{}, {}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes: [][]string{
-				{"uci", "del_list", "network.lan.dns=<8.8.8.8>"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "del_list", "network.lan.dns=<8.8.8.8>"),
-				call("uci", "commit", "network"),
-			},
-		},
-
-		// Invalid: path
-		{name: "empty component", component: "", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with dash", component: "la-n", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with space", component: "la n", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "broken anonymous component", component: "@rule[x]", option: "dns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "empty option", component: "lan", option: "", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dash", component: "lan", option: "d-ns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dot", component: "lan", option: "d.ns", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "forbidden path with autocommit does nothing", component: "la-n", option: "dns", value: "v", autocommit: true, conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: value
-		{name: "empty value", component: "lan", option: "dns", value: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidValue}},
-		{name: "whitespace value", component: "lan", option: "dns", value: " \t\n", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidValue}},
-		{name: "forbidden path wins over empty value", component: "la-n", option: "dns", value: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: collaborators
-		{
-			name:      "credentials fail",
-			component: "lan",
-			option:    "dns",
-			value:     "8.8.8.8",
-			conn:      &mockConnector{credentialsErr: errMock},
-			exec:      &mockRunner{},
-			wantErrs:  []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "sanitizing fails",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{sanitizeErr: errMock},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantErrs:      []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "building the remote fails",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{buildErr: errMock},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<8.8.8.8>"}},
-			wantErrs:      []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "execution fails",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("uci", "del_list", "network.lan.dns=<8.8.8.8>")},
-			wantErrs:      []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:          "execution fails with autocommit and does not commit",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes:   [][]string{{"uci", "del_list", "network.lan.dns=<8.8.8.8>"}},
-			wantCalls:     []execCall{call("uci", "del_list", "network.lan.dns=<8.8.8.8>")},
-			wantErrs:      []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:          "commit fails after deleting",
-			component:     "lan",
-			option:        "dns",
-			value:         "8.8.8.8",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{}, {err: errMock}}},
-			wantSanitized: []string{"8.8.8.8"},
-			wantRemotes: [][]string{
-				{"uci", "del_list", "network.lan.dns=<8.8.8.8>"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "del_list", "network.lan.dns=<8.8.8.8>"),
-				call("uci", "commit", "network"),
-			},
-			wantErrs: []error{ErrFailedRunning, errMock},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", tt.autocommit, tt.exec, tt.conn, &mockConverter{})
-
-			err := u.DeleteListContext(ctx, tt.component, tt.option, tt.value)
-
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.wantSanitized, tt.conn.sanitized)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			requireContexts(t, ctx, tt.exec)
-		})
-	}
+	requireList(t, "del_list", (*UCI).DeleteListContext)
 }
 
 func Test_UCI_ShowContext_Unit(t *testing.T) {
-	poly := models.NewPoly()
+	var (
+		lan = sec("lan", "interface", opt("proto", "static"), opt("ipaddr", "192.168.1.1"))
+		wan = sec("wan", "interface", opt("proto", "dhcp"))
+		fw  = sec("cfg1", "zone", opt("name", "lan"))
+
+		both = testLines(
+			"network.lan=interface",
+			"network.lan.proto='static'",
+			"network.lan.ipaddr='192.168.1.1'",
+			"network.wan=interface",
+			"network.wan.proto='dhcp'",
+		)
+	)
 
 	tests := []struct {
-		name        string
-		conn        *mockConnector
-		exec        *mockRunner
-		conv        *mockConverter
-		want        *models.Poly
-		wantRemotes [][]string
-		wantCalls   []execCall
-		wantRaw     []string
-		wantErrs    []error
+		name string
+
+		target string
+		path   []string
+		out    string
+
+		want      []Section
+		wantTypes map[string][]string
+		wantQuery utility.Query
+		wantErrs  []error
+		wantSub   string
+		noCall    bool
 	}{
 		// Valid
 		{
-			name:        "shows the configuration",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "network.lan=interface"}}},
-			conv:        &mockConverter{poly: poly},
-			want:        poly,
-			wantRemotes: [][]string{{"uci", "show", "network"}},
-			wantCalls:   []execCall{call("uci", "show", "network")},
-			wantRaw:     []string{"network.lan=interface"},
+			name: "whole config", target: "network", out: both,
+			want: []Section{lan, wan}, wantTypes: map[string][]string{"interface": {"lan", "wan"}},
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}},
 		},
 		{
-			name:        "with credentials",
-			conn:        &mockConnector{credentials: credsSSH},
-			exec:        &mockRunner{results: []mockExecResult{{output: "out"}}},
-			conv:        &mockConverter{poly: poly},
-			want:        poly,
-			wantRemotes: [][]string{{"uci", "show", "network"}},
-			wantCalls:   []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "show", "network")},
-			wantRaw:     []string{"out"},
+			name: "empty path", target: "network", path: []string{}, out: both,
+			want: []Section{lan, wan}, wantTypes: map[string][]string{"interface": {"lan", "wan"}},
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}},
 		},
 		{
-			name:        "raw output reaches the converter untouched",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "\n  a=b  \n"}}},
-			conv:        &mockConverter{poly: poly},
-			want:        poly,
-			wantRemotes: [][]string{{"uci", "show", "network"}},
-			wantCalls:   []execCall{call("uci", "show", "network")},
-			wantRaw:     []string{"\n  a=b  \n"},
+			name: "one section", target: "network", path: []string{"lan"}, out: testLines("network.lan=interface", "network.lan.proto='static'", "network.lan.ipaddr='192.168.1.1'"),
+			want: []Section{lan}, wantTypes: map[string][]string{"interface": {"lan"}},
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network", "lan"}},
+		},
+		{
+			name: "one option", target: "network", path: []string{"lan", "proto"}, out: testLines("network.lan=interface", "network.lan.proto='static'"),
+			want: []Section{sec("lan", "interface", opt("proto", "static"))}, wantTypes: map[string][]string{"interface": {"lan"}},
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network", "lan", "proto"}},
+		},
+		{
+			name: "another target", target: "firewall", out: testLines("firewall.cfg1=zone", "firewall.cfg1.name='lan'"),
+			want: []Section{fw}, wantTypes: map[string][]string{"zone": {"cfg1"}},
+			wantQuery: utility.Query{Command: "show", Keys: []string{"firewall"}},
+		},
+		{
+			name: "output with spaces around", target: "network", out: "\n\n" + both + "\n\n",
+			want: []Section{lan, wan}, wantTypes: map[string][]string{"interface": {"lan", "wan"}},
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}},
 		},
 
-		// Invalid
+		// Invalid: target and path
+		{name: "empty target", target: "", out: both, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "whitespace target", target: " \t\n", out: both, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, out: both, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path", noCall: true},
+		{name: "target is checked before the path", target: "", path: []string{"a", "b", "c"}, out: both, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+
+		// Invalid: result
 		{
-			name:     "credentials fail",
-			conn:     &mockConnector{credentialsErr: errMock},
-			exec:     &mockRunner{},
-			conv:     &mockConverter{},
-			wantErrs: []error{ErrFailedConnecting, errMock},
+			name: "no output", target: "network", out: "",
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
-			name:        "building the remote fails",
-			conn:        &mockConnector{buildErr: errMock},
-			exec:        &mockRunner{},
-			conv:        &mockConverter{},
-			wantRemotes: [][]string{{"uci", "show", "network"}},
-			wantErrs:    []error{ErrFailedConnecting, errMock},
+			name: "whitespace output", target: "network", out: " \n\t\n",
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
-			name:        "execution fails",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{err: errMock}}},
-			conv:        &mockConverter{poly: poly},
-			wantRemotes: [][]string{{"uci", "show", "network"}},
-			wantCalls:   []execCall{call("uci", "show", "network")},
-			wantErrs:    []error{ErrFailedRunning, errMock},
+			name: "output that is not a config", target: "network", out: "something else",
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
-			name:        "conversion fails",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{output: "garbage"}}},
-			conv:        &mockConverter{polyErr: errMock},
-			wantRemotes: [][]string{{"uci", "show", "network"}},
-			wantCalls:   []execCall{call("uci", "show", "network")},
-			wantRaw:     []string{"garbage"},
-			wantErrs:    []error{ErrFailedConverting, errMock},
+			name: "output of another config", target: "network", out: both + "\nfirewall.cfg1=zone\nfirewall.cfg1.name='lan'",
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+		},
+		{
+			name: "sections without options", target: "network", out: testLines("network.lan=interface", "network.wan=interface"),
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+		},
+		{
+			name: "option with a value that is not closed", target: "network", out: testLines("network.lan=interface", "network.lan.proto='static"),
+			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", false, tt.exec, tt.conn, tt.conv)
+			m := &mockProcessor{out: tt.out}
+			u := &UCI{utility: m, target: tt.target}
 
-			got, err := u.ShowContext(ctx)
+			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			requireErrs(t, err, tt.wantErrs)
+			var got Poly
 
-			if tt.want != nil {
-				require.NotNil(t, got)
-				require.Same(t, tt.want, got.p)
+			err := noPanic(t, func() error {
+				var err error
+
+				got, err = u.ShowContext(ctx, tt.path...)
+
+				return err
+			})
+
+			if tt.noCall {
+				require.Empty(t, m.calls)
 			} else {
-				require.Nil(t, got)
+				require.Len(t, m.calls, 1)
+				require.Equal(t, tt.wantQuery, m.calls[0].query)
+				require.Same(t, ctx, m.calls[0].ctx)
 			}
 
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			require.Equal(t, tt.wantRaw, tt.conv.polyInputs)
-			requireContexts(t, ctx, tt.exec)
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got.Section())
+
+				for stype, names := range tt.wantTypes {
+					var gotNames []string
+
+					for _, s := range got.FilterByType(stype) {
+						gotNames = append(gotNames, s.Name())
+					}
+
+					require.Equal(t, names, gotNames, stype)
+				}
+
+				return
+			}
+
+			require.Error(t, err)
+			require.Equal(t, Poly{}, got)
+			requireOnly(t, err, tt.wantErrs...)
+			require.Contains(t, err.Error(), tt.wantSub)
 		})
 	}
+
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{out: both, err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
+
+		got, err := u.ShowContext(context.Background())
+
+		require.Error(t, err)
+		require.Equal(t, Poly{}, got)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+	})
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 2)
+		path[0] = "lan"
+
+		m := &mockProcessor{out: both}
+		u := &UCI{utility: m, target: "network"}
+
+		_, err := u.ShowContext(context.Background(), path...)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"lan", ""}, path[:2])
+		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+	})
 }
 
 func Test_UCI_GetContext_Unit(t *testing.T) {
+	get := func(keys ...string) utility.Query {
+		return utility.Query{Command: "get", Keys: keys, UseDelimeter: true}
+	}
+
 	tests := []struct {
-		name             string
-		component        string
-		option           string
-		conn             *mockConnector
-		exec             *mockRunner
-		conv             *mockConverter
-		want             []string
-		wantRemotes      [][]string
-		wantDelimitCalls int
-		wantCalls        []execCall
-		wantRaw          []string
-		wantErrs         []error
+		name string
+
+		target string
+		path   []string
+		out    string
+
+		want      []string
+		wantQuery utility.Query
+		wantErrs  []error
+		wantSub   string
+		noCall    bool
 	}{
-		// Valid
-		{
-			name:             "gets a single value",
-			component:        "lan",
-			option:           "proto",
-			conn:             &mockConnector{delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{output: "'static'"}}},
-			conv:             &mockConverter{values: []string{"static"}},
-			want:             []string{"static"},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.proto"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("uci", "-d", "<DELIM>", "get", "network.lan.proto")},
-			wantRaw:          []string{"'static'"},
-		},
-		{
-			name:             "gets several values",
-			component:        "lan",
-			option:           "dns",
-			conn:             &mockConnector{delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{output: "'8.8.8.8' '8.8.4.4'"}}},
-			conv:             &mockConverter{values: []string{"8.8.8.8", "8.8.4.4"}},
-			want:             []string{"8.8.8.8", "8.8.4.4"},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.dns"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("uci", "-d", "<DELIM>", "get", "network.lan.dns")},
-			wantRaw:          []string{"'8.8.8.8' '8.8.4.4'"},
-		},
-		{
-			name:             "with credentials",
-			component:        "lan",
-			option:           "proto",
-			conn:             &mockConnector{credentials: credsSSH, delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{output: "out"}}},
-			conv:             &mockConverter{values: []string{"static"}},
-			want:             []string{"static"},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.proto"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "-d", "<DELIM>", "get", "network.lan.proto")},
-			wantRaw:          []string{"out"},
-		},
-		{
-			name:             "anonymous section",
-			component:        "@rule[0]",
-			option:           "name",
-			conn:             &mockConnector{delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{output: "'Allow'"}}},
-			conv:             &mockConverter{values: []string{"Allow"}},
-			want:             []string{"Allow"},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.@rule[0].name"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("uci", "-d", "<DELIM>", "get", "network.@rule[0].name")},
-			wantRaw:          []string{"'Allow'"},
-		},
-		{
-			name:             "raw output reaches the converter untouched",
-			component:        "lan",
-			option:           "proto",
-			conn:             &mockConnector{delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{output: "\n 'static' \n"}}},
-			conv:             &mockConverter{values: []string{"static"}},
-			want:             []string{"static"},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.proto"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("uci", "-d", "<DELIM>", "get", "network.lan.proto")},
-			wantRaw:          []string{"\n 'static' \n"},
-		},
+		// Valid: type
+		{name: "type", target: "network", path: []string{"lan"}, out: "interface\n", want: []string{"interface"}, wantQuery: get("network", "lan")},
+		{name: "type without a new line", target: "network", path: []string{"lan"}, out: "interface", want: []string{"interface"}, wantQuery: get("network", "lan")},
+		{name: "type with spaces around", target: "network", path: []string{"lan"}, out: "  interface \n\n", want: []string{"interface"}, wantQuery: get("network", "lan")},
+		{name: "type with an underscore", target: "network", path: []string{"lan"}, out: "wifi_iface\n", want: []string{"wifi_iface"}, wantQuery: get("network", "lan")},
 
-		// Invalid: path
-		{name: "empty component", component: "", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with dash", component: "la-n", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with space", component: "la n", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
-		{name: "broken anonymous component", component: "@rule[x]", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
-		{name: "empty option", component: "lan", option: "", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dash", component: "lan", option: "pr-oto", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dot", component: "lan", option: "pr.oto", conn: &mockConnector{}, exec: &mockRunner{}, conv: &mockConverter{}, wantErrs: []error{ErrForbidPath}},
+		// Valid: values
+		{name: "value", target: "network", path: []string{"lan", "proto"}, out: "static\n", want: []string{"static"}, wantQuery: get("network", "lan", "proto")},
+		{name: "value that is a number", target: "network", path: []string{"lan", "mtu"}, out: "1500\n", want: []string{"1500"}, wantQuery: get("network", "lan", "mtu")},
+		{name: "value with dots", target: "network", path: []string{"lan", "ipaddr"}, out: "192.168.1.1\n", want: []string{"192.168.1.1"}, wantQuery: get("network", "lan", "ipaddr")},
+		{name: "value with spaces inside", target: "network", path: []string{"lan", "name"}, out: "my lan\n", want: []string{"my lan"}, wantQuery: get("network", "lan", "name")},
+		{name: "list", target: "network", path: []string{"lan", "dns"}, out: "8.8.8.8' '8.8.4.4\n", want: []string{"8.8.8.8", "8.8.4.4"}, wantQuery: get("network", "lan", "dns")},
+		{name: "list of three", target: "network", path: []string{"lan", "dns"}, out: "a' 'b' 'c\n", want: []string{"a", "b", "c"}, wantQuery: get("network", "lan", "dns")},
+		{name: "list with quotes around", target: "network", path: []string{"lan", "dns"}, out: "'a' 'b'\n", want: []string{"a", "b"}, wantQuery: get("network", "lan", "dns")},
+		{name: "value with an escaped quote", target: "network", path: []string{"lan", "name"}, out: `it'\''s` + "\n", want: []string{"it's"}, wantQuery: get("network", "lan", "name")},
+		{name: "another target", target: "firewall", path: []string{"@zone[0]", "name"}, out: "lan\n", want: []string{"lan"}, wantQuery: get("firewall", "@zone[0]", "name")},
 
-		// Invalid: collaborators
-		{
-			name:      "credentials fail",
-			component: "lan",
-			option:    "proto",
-			conn:      &mockConnector{credentialsErr: errMock},
-			exec:      &mockRunner{},
-			conv:      &mockConverter{},
-			wantErrs:  []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:             "building the remote fails",
-			component:        "lan",
-			option:           "proto",
-			conn:             &mockConnector{buildErr: errMock, delimit: "<DELIM>"},
-			exec:             &mockRunner{},
-			conv:             &mockConverter{},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.proto"}},
-			wantDelimitCalls: 1,
-			wantErrs:         []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:             "execution fails",
-			component:        "lan",
-			option:           "proto",
-			conn:             &mockConnector{delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{err: errMock}}},
-			conv:             &mockConverter{},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.proto"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("uci", "-d", "<DELIM>", "get", "network.lan.proto")},
-			wantErrs:         []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:             "conversion fails",
-			component:        "lan",
-			option:           "proto",
-			conn:             &mockConnector{delimit: "<DELIM>"},
-			exec:             &mockRunner{results: []mockExecResult{{output: "garbage"}}},
-			conv:             &mockConverter{valuesErr: errMock},
-			wantRemotes:      [][]string{{"uci", "-d", "<DELIM>", "get", "network.lan.proto"}},
-			wantDelimitCalls: 1,
-			wantCalls:        []execCall{call("uci", "-d", "<DELIM>", "get", "network.lan.proto")},
-			wantRaw:          []string{"garbage"},
-			wantErrs:         []error{ErrFailedConverting, errMock},
-		},
+		// Invalid: target and path
+		{name: "empty target", target: "", path: []string{"lan"}, out: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "whitespace target", target: " ", path: []string{"lan"}, out: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "nil path", target: "network", path: nil, out: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path", noCall: true},
+		{name: "empty path", target: "network", path: []string{}, out: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path", noCall: true},
+		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, out: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path", noCall: true},
+		{name: "target is checked before the path", target: "", path: nil, out: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+
+		// Invalid: type
+		{name: "no type", target: "network", path: []string{"lan"}, out: "", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "whitespace type", target: "network", path: []string{"lan"}, out: " \n\t\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "two lines for a type", target: "network", path: []string{"lan"}, out: "interface\nother\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "type with a space", target: "network", path: []string{"lan"}, out: "inter face\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "type with a dash", target: "network", path: []string{"lan"}, out: "inter-face\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "quoted type", target: "network", path: []string{"lan"}, out: "'interface'\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+
+		// Invalid: values
+		{name: "no values", target: "network", path: []string{"lan", "proto"}, out: "", wantQuery: get("network", "lan", "proto"), wantErrs: []error{ErrEmptyResult}, wantSub: "no values"},
+		{name: "whitespace values", target: "network", path: []string{"lan", "proto"}, out: " \n\t\n", wantQuery: get("network", "lan", "proto"), wantErrs: []error{ErrEmptyResult}, wantSub: "no values"},
+		{name: "empty quotes", target: "network", path: []string{"lan", "proto"}, out: "''\n", wantQuery: get("network", "lan", "proto"), wantErrs: []error{ErrEmptyResult}, wantSub: "no values"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", false, tt.exec, tt.conn, tt.conv)
+			m := &mockProcessor{out: tt.out}
+			u := &UCI{utility: m, target: tt.target}
 
-			got, err := u.GetContext(ctx, tt.component, tt.option)
+			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.want, got)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantDelimitCalls, tt.conn.delimitCalls)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			require.Equal(t, tt.wantRaw, tt.conv.valuesInputs)
-			requireContexts(t, ctx, tt.exec)
+			var got []string
+
+			err := noPanic(t, func() error {
+				var err error
+
+				got, err = u.GetContext(ctx, tt.path)
+
+				return err
+			})
+
+			if tt.noCall {
+				require.Empty(t, m.calls)
+			} else {
+				require.Len(t, m.calls, 1)
+				require.Equal(t, tt.wantQuery, m.calls[0].query)
+				require.Same(t, ctx, m.calls[0].ctx)
+			}
+
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
+
+				return
+			}
+
+			require.Error(t, err)
+			require.Nil(t, got)
+			requireOnly(t, err, tt.wantErrs...)
+			require.Contains(t, err.Error(), tt.wantSub)
 		})
 	}
+
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{out: "interface", err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
+
+		got, err := u.GetContext(context.Background(), []string{"lan"})
+
+		require.Error(t, err)
+		require.Nil(t, got)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+	})
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 2)
+		path[0] = "lan"
+
+		m := &mockProcessor{out: "interface"}
+		u := &UCI{utility: m, target: "network"}
+
+		_, err := u.GetContext(context.Background(), path)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"lan", ""}, path[:2])
+		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+	})
 }
 
 func Test_UCI_SetContext_Unit(t *testing.T) {
+	set := func(value string, keys ...string) utility.Query {
+		return utility.Query{Command: "set", Keys: keys, Value: value, UseEquality: true}
+	}
+
 	tests := []struct {
-		name          string
-		component     string
-		option        string
-		value         string
-		autocommit    bool
-		conn          *mockConnector
-		exec          *mockRunner
-		wantSanitized []string
-		wantRemotes   [][]string
-		wantCalls     []execCall
-		wantErrs      []error
+		name string
+
+		target string
+		path   []string
+		value  string
+
+		wantQuery utility.Query
+		wantErrs  []error
+		wantSub   string
 	}{
 		// Valid
-		{
-			name:          "sets a value",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"static"},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<static>"}},
-			wantCalls:     []execCall{call("uci", "set", "network.lan.proto=<static>")},
-		},
-		{
-			name:          "with credentials",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			conn:          &mockConnector{credentials: credsSSH},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"static"},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<static>"}},
-			wantCalls:     []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "set", "network.lan.proto=<static>")},
-		},
-		{
-			name:          "anonymous section",
-			component:     "@rule[0]",
-			option:        "src",
-			value:         "wan",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"wan"},
-			wantRemotes:   [][]string{{"uci", "set", "network.@rule[0].src=<wan>"}},
-			wantCalls:     []execCall{call("uci", "set", "network.@rule[0].src=<wan>")},
-		},
-		{
-			name:          "value is not trimmed",
-			component:     "lan",
-			option:        "proto",
-			value:         "  a b  ",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"  a b  "},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<  a b  >"}},
-			wantCalls:     []execCall{call("uci", "set", "network.lan.proto=<  a b  >")},
-		},
-		{
-			name:          "value with a quote reaches the connector raw",
-			component:     "lan",
-			option:        "proto",
-			value:         "it's",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"it's"},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<it's>"}},
-			wantCalls:     []execCall{call("uci", "set", "network.lan.proto=<it's>")},
-		},
-		{
-			name:          "autocommit commits after setting",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{}, {}}},
-			wantSanitized: []string{"static"},
-			wantRemotes: [][]string{
-				{"uci", "set", "network.lan.proto=<static>"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "set", "network.lan.proto=<static>"),
-				call("uci", "commit", "network"),
-			},
-		},
+		{name: "type of a section", target: "network", path: []string{"lan"}, value: "interface", wantQuery: set("interface", "network", "lan")},
+		{name: "option", target: "network", path: []string{"lan", "proto"}, value: "static", wantQuery: set("static", "network", "lan", "proto")},
+		{name: "another target", target: "firewall", path: []string{"@rule[0]", "name"}, value: "Allow", wantQuery: set("Allow", "firewall", "@rule[0]", "name")},
+		{name: "value with spaces", target: "network", path: []string{"lan", "name"}, value: "my lan", wantQuery: set("my lan", "network", "lan", "name")},
+		{name: "value with spaces around is kept", target: "network", path: []string{"lan", "name"}, value: "  a  ", wantQuery: set("  a  ", "network", "lan", "name")},
+		{name: "value with quotes", target: "network", path: []string{"lan", "name"}, value: "it's", wantQuery: set("it's", "network", "lan", "name")},
+		{name: "value is not checked here", target: "network", path: []string{"lan", "name"}, value: "a'; reboot #", wantQuery: set("a'; reboot #", "network", "lan", "name")},
+		{name: "empty value is not checked here", target: "network", path: []string{"lan", "name"}, value: "", wantQuery: set("", "network", "lan", "name")},
+		{name: "whitespace value is not checked here", target: "network", path: []string{"lan", "name"}, value: " ", wantQuery: set(" ", "network", "lan", "name")},
 
-		// Invalid: path
-		{name: "empty component", component: "", option: "proto", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with dash", component: "la-n", option: "proto", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with space", component: "la n", option: "proto", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "broken anonymous component", component: "@rule[x]", option: "proto", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "empty option", component: "lan", option: "", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dash", component: "lan", option: "pr-oto", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dot", component: "lan", option: "pr.oto", value: "v", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "forbidden path with autocommit does nothing", component: "la-n", option: "proto", value: "v", autocommit: true, conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: value
-		{name: "empty value", component: "lan", option: "proto", value: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidValue}},
-		{name: "whitespace value", component: "lan", option: "proto", value: " \t\n", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidValue}},
-		{name: "forbidden path wins over empty value", component: "la-n", option: "proto", value: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: collaborators
-		{
-			name:      "credentials fail",
-			component: "lan",
-			option:    "proto",
-			value:     "static",
-			conn:      &mockConnector{credentialsErr: errMock},
-			exec:      &mockRunner{},
-			wantErrs:  []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "sanitizing fails",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			conn:          &mockConnector{sanitizeErr: errMock},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"static"},
-			wantErrs:      []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "building the remote fails",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			conn:          &mockConnector{buildErr: errMock},
-			exec:          &mockRunner{},
-			wantSanitized: []string{"static"},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<static>"}},
-			wantErrs:      []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:          "execution fails",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantSanitized: []string{"static"},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<static>"}},
-			wantCalls:     []execCall{call("uci", "set", "network.lan.proto=<static>")},
-			wantErrs:      []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:          "execution fails with autocommit and does not commit",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantSanitized: []string{"static"},
-			wantRemotes:   [][]string{{"uci", "set", "network.lan.proto=<static>"}},
-			wantCalls:     []execCall{call("uci", "set", "network.lan.proto=<static>")},
-			wantErrs:      []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:          "commit fails after setting",
-			component:     "lan",
-			option:        "proto",
-			value:         "static",
-			autocommit:    true,
-			conn:          &mockConnector{},
-			exec:          &mockRunner{results: []mockExecResult{{}, {err: errMock}}},
-			wantSanitized: []string{"static"},
-			wantRemotes: [][]string{
-				{"uci", "set", "network.lan.proto=<static>"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "set", "network.lan.proto=<static>"),
-				call("uci", "commit", "network"),
-			},
-			wantErrs: []error{ErrFailedRunning, errMock},
-		},
+		// Invalid: target and path
+		{name: "empty target", target: "", path: []string{"lan"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "whitespace target", target: " \t\n", path: []string{"lan"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "nil path", target: "network", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", target: "network", path: []string{}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "target is checked before the path", target: "", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", tt.autocommit, tt.exec, tt.conn, &mockConverter{})
+			m := &mockProcessor{out: "ignored output"}
+			u := &UCI{utility: m, target: tt.target}
 
-			err := u.SetContext(ctx, tt.component, tt.option, tt.value)
+			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			requireErrs(t, err, tt.wantErrs)
-			require.Equal(t, tt.wantSanitized, tt.conn.sanitized)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			requireContexts(t, ctx, tt.exec)
+			err := noPanic(t, func() error { return u.SetContext(ctx, tt.path, tt.value) })
+
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Len(t, m.calls, 1)
+				require.Equal(t, tt.wantQuery, m.calls[0].query)
+				require.Same(t, ctx, m.calls[0].ctx)
+
+				return
+			}
+
+			require.Error(t, err)
+			requireOnly(t, err, tt.wantErrs...)
+			require.Contains(t, err.Error(), tt.wantSub)
+			require.Empty(t, m.calls)
 		})
 	}
+
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
+
+		err := u.SetContext(context.Background(), []string{"lan", "proto"}, "static")
+
+		require.Error(t, err)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+		require.Len(t, m.calls, 1)
+	})
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 2)
+		path[0] = "lan"
+
+		m := &mockProcessor{}
+		u := &UCI{utility: m, target: "network"}
+
+		require.NoError(t, u.SetContext(context.Background(), path, "interface"))
+		require.Equal(t, []string{"lan", ""}, path[:2])
+		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+	})
 }
 
 func Test_UCI_DeleteContext_Unit(t *testing.T) {
+	del := func(keys ...string) utility.Query { return utility.Query{Command: "delete", Keys: keys} }
+
 	tests := []struct {
-		name        string
-		component   string
-		option      string
-		autocommit  bool
-		conn        *mockConnector
-		exec        *mockRunner
-		wantRemotes [][]string
-		wantCalls   []execCall
-		wantErrs    []error
+		name string
+
+		target string
+		path   []string
+
+		wantQuery utility.Query
+		wantErrs  []error
+		wantSub   string
 	}{
 		// Valid
-		{
-			name:        "deletes an option",
-			component:   "lan",
-			option:      "proto",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "delete", "network.lan.proto"}},
-			wantCalls:   []execCall{call("uci", "delete", "network.lan.proto")},
-		},
-		{
-			name:        "with credentials",
-			component:   "lan",
-			option:      "proto",
-			conn:        &mockConnector{credentials: credsSSH},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "delete", "network.lan.proto"}},
-			wantCalls:   []execCall{call("ssh", "-T", "root@10.0.0.1", "uci", "delete", "network.lan.proto")},
-		},
-		{
-			name:        "anonymous section",
-			component:   "@rule[0]",
-			option:      "src",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "delete", "network.@rule[0].src"}},
-			wantCalls:   []execCall{call("uci", "delete", "network.@rule[0].src")},
-		},
-		{
-			name:       "autocommit commits after deleting",
-			component:  "lan",
-			option:     "proto",
-			autocommit: true,
-			conn:       &mockConnector{},
-			exec:       &mockRunner{results: []mockExecResult{{}, {}}},
-			wantRemotes: [][]string{
-				{"uci", "delete", "network.lan.proto"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "delete", "network.lan.proto"),
-				call("uci", "commit", "network"),
-			},
-		},
+		{name: "section", target: "network", path: []string{"lan"}, wantQuery: del("network", "lan")},
+		{name: "option", target: "network", path: []string{"lan", "proto"}, wantQuery: del("network", "lan", "proto")},
+		{name: "another target", target: "firewall", path: []string{"@rule[-1]"}, wantQuery: del("firewall", "@rule[-1]")},
+		{name: "path is not checked here", target: "network", path: []string{"", "a b"}, wantQuery: del("network", "", "a b")},
 
-		// Invalid: path
-		{name: "empty component", component: "", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with dash", component: "la-n", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "component with space", component: "la n", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "broken anonymous component", component: "@rule[x]", option: "proto", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "empty option", component: "lan", option: "", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dash", component: "lan", option: "pr-oto", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "option with dot", component: "lan", option: "pr.oto", conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-		{name: "forbidden path with autocommit does nothing", component: "la-n", option: "proto", autocommit: true, conn: &mockConnector{}, exec: &mockRunner{}, wantErrs: []error{ErrForbidPath}},
-
-		// Invalid: collaborators
-		{
-			name:      "credentials fail",
-			component: "lan",
-			option:    "proto",
-			conn:      &mockConnector{credentialsErr: errMock},
-			exec:      &mockRunner{},
-			wantErrs:  []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "building the remote fails",
-			component:   "lan",
-			option:      "proto",
-			conn:        &mockConnector{buildErr: errMock},
-			exec:        &mockRunner{},
-			wantRemotes: [][]string{{"uci", "delete", "network.lan.proto"}},
-			wantErrs:    []error{ErrFailedConnecting, errMock},
-		},
-		{
-			name:        "execution fails",
-			component:   "lan",
-			option:      "proto",
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantRemotes: [][]string{{"uci", "delete", "network.lan.proto"}},
-			wantCalls:   []execCall{call("uci", "delete", "network.lan.proto")},
-			wantErrs:    []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:        "execution fails with autocommit and does not commit",
-			component:   "lan",
-			option:      "proto",
-			autocommit:  true,
-			conn:        &mockConnector{},
-			exec:        &mockRunner{results: []mockExecResult{{err: errMock}}},
-			wantRemotes: [][]string{{"uci", "delete", "network.lan.proto"}},
-			wantCalls:   []execCall{call("uci", "delete", "network.lan.proto")},
-			wantErrs:    []error{ErrFailedRunning, errMock},
-		},
-		{
-			name:       "commit fails after deleting",
-			component:  "lan",
-			option:     "proto",
-			autocommit: true,
-			conn:       &mockConnector{},
-			exec:       &mockRunner{results: []mockExecResult{{}, {err: errMock}}},
-			wantRemotes: [][]string{
-				{"uci", "delete", "network.lan.proto"},
-				{"uci", "commit", "network"},
-			},
-			wantCalls: []execCall{
-				call("uci", "delete", "network.lan.proto"),
-				call("uci", "commit", "network"),
-			},
-			wantErrs: []error{ErrFailedRunning, errMock},
-		},
+		// Invalid: target and path
+		{name: "empty target", target: "", path: []string{"lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "whitespace target", target: " ", path: []string{"lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "nil path", target: "network", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", target: "network", path: []string{}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "target is checked before the path", target: "", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext()
-			u := newMockedUCI("network", tt.autocommit, tt.exec, tt.conn, &mockConverter{})
+			m := &mockProcessor{out: "ignored output"}
+			u := &UCI{utility: m, target: tt.target}
 
-			err := u.DeleteContext(ctx, tt.component, tt.option)
+			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			requireErrs(t, err, tt.wantErrs)
-			require.Empty(t, tt.conn.sanitized)
-			require.Equal(t, tt.wantRemotes, tt.conn.remotes)
-			require.Equal(t, tt.wantCalls, tt.exec.calls)
-			requireContexts(t, ctx, tt.exec)
+			err := noPanic(t, func() error { return u.DeleteContext(ctx, tt.path) })
+
+			if len(tt.wantErrs) == 0 {
+				require.NoError(t, err)
+				require.Len(t, m.calls, 1)
+				require.Equal(t, tt.wantQuery, m.calls[0].query)
+				require.Same(t, ctx, m.calls[0].ctx)
+
+				return
+			}
+
+			require.Error(t, err)
+			requireOnly(t, err, tt.wantErrs...)
+			require.Contains(t, err.Error(), tt.wantSub)
+			require.Empty(t, m.calls)
 		})
 	}
+
+	t.Run("processor fails", func(t *testing.T) {
+		m := &mockProcessor{err: errProcessor}
+		u := &UCI{utility: m, target: "network"}
+
+		err := u.DeleteContext(context.Background(), []string{"lan"})
+
+		require.Error(t, err)
+		requireOnly(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+		require.Len(t, m.calls, 1)
+	})
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 2)
+		path[0] = "lan"
+
+		m := &mockProcessor{}
+		u := &UCI{utility: m, target: "network"}
+
+		require.NoError(t, u.DeleteContext(context.Background(), path))
+		require.Equal(t, []string{"lan", ""}, path[:2])
+		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+	})
+}
+
+// A UCI that was not made by New has no processor to use. The zero value is
+// what a user gets from a variable that was only declared.
+func Test_UCI_Zero_Unit(t *testing.T) {
+	var u UCI
+
+	t.Run("blank target is refused before the processor is used", func(t *testing.T) {
+		require.NotPanics(t, func() {
+			err := u.CommitContext(context.Background())
+
+			require.ErrorIs(t, err, ErrInvalidInput)
+		})
+	})
 }
