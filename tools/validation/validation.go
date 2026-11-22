@@ -1,10 +1,27 @@
 package validation
 
 import (
-	"github.com/nomssc/go-openwrt/internal/validation"
 	"strconv"
 	"strings"
 )
+
+func IsAlphanumeric(word string) bool {
+	if strings.TrimSpace(word) == "" {
+		return false
+	}
+
+	for _, char := range word {
+		if !IsBasic(char) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func IsBasic(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+}
 
 func IsValidKeys(parts []string) bool {
 	n := len(parts)
@@ -45,7 +62,7 @@ func IsValidKeys(parts []string) bool {
 				continue
 			}
 
-			if !validation.IsBasic(char) {
+			if !IsBasic(char) {
 				return false
 			}
 		}
@@ -62,7 +79,24 @@ func IsValidKeys(parts []string) bool {
 			return false
 		}
 
-		if !validation.IsAlphanumeric(part) {
+		if !IsAlphanumeric(part) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func IsValidTarget(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for i, r := range s {
+		switch {
+		case IsBasic(r):
+		case i > 0 && (r == '.' || r == '-'):
+		default:
 			return false
 		}
 	}

@@ -2,8 +2,7 @@ package uci
 
 import (
 	"bytes"
-	globalvalidation "github.com/nomssc/go-openwrt/internal/validation"
-	ucivalidation "github.com/nomssc/go-openwrt/uci/internal/tools/validation"
+	"github.com/nomssc/go-openwrt/tools/validation"
 	"strings"
 )
 
@@ -24,7 +23,7 @@ func toPoly(lines string) Poly {
 
 	for i := 0; i < n; i++ {
 		keys, stype := toEntry(splitted[i])
-		if len(keys) != 2 || !ucivalidation.IsValidKeys(keys) || !globalvalidation.IsAlphanumeric(stype) {
+		if len(keys) != 2 || !validation.IsValidKeys(keys) || !validation.IsAlphanumeric(stype) {
 			return Poly{}
 		}
 
@@ -41,7 +40,7 @@ func toPoly(lines string) Poly {
 
 		for j := i + 1; j < n; j++ {
 			keys, values := toEntry(splitted[j])
-			if !ucivalidation.IsValidKeys(keys) {
+			if !validation.IsValidKeys(keys) {
 				return Poly{}
 			}
 
@@ -147,7 +146,7 @@ func toType(lines string) string {
 		return ""
 	}
 
-	if !globalvalidation.IsAlphanumeric(stype) {
+	if !validation.IsAlphanumeric(stype) {
 		return ""
 	}
 

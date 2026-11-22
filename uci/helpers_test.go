@@ -2,7 +2,7 @@ package uci
 
 import (
 	"fmt"
-	ucivalidation "github.com/nomssc/go-openwrt/uci/internal/tools/validation"
+	"github.com/nomssc/go-openwrt/tools/validation"
 	"strings"
 	"testing"
 
@@ -127,7 +127,7 @@ func Test_isValidKeys_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := noPanic(t, func() bool { return ucivalidation.IsValidKeys(tt.in) })
+			got := noPanic(t, func() bool { return validation.IsValidKeys(tt.in) })
 
 			require.Equal(t, tt.want, got)
 		})

@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nomssc/go-openwrt/internal/execution"
 	"github.com/nomssc/go-openwrt/tools/connection"
+	"github.com/nomssc/go-openwrt/tools/execution"
 )
 
 type ctxKey struct{}
@@ -49,6 +49,10 @@ type mockConnector struct {
 	delimitCalls int
 	clearCalls   []string
 	prepareCalls [][]string
+}
+
+func (m *mockConnector) Close() error {
+	return nil
 }
 
 func (m *mockConnector) Route() []string {
@@ -136,33 +140,28 @@ func safely(f func() (string, error)) (out string, err error) {
 
 func Test_New_Unit(t *testing.T) {
 	c := &mockConnector{}
-	e := &mockExecutor{}
 
 	tests := []struct {
 		name       string
-		binary     string
 		connection Connector
-		execution  Executor
 	}{
 		// Valid
-		{name: "usual values", binary: "uci", connection: c, execution: e},
-		{name: "binary with a path", binary: "/sbin/uci", connection: c, execution: e},
+		{name: "usual values", connection: c},
 
 		// New only stores what it is given: ProcessContext refuses what is not usable
-		{name: "empty binary is not checked", binary: "", connection: c, execution: e},
-		{name: "whitespace binary is not checked", binary: " ", connection: c, execution: e},
-		{name: "nil connection is not checked", binary: "uci", connection: nil, execution: e},
-		{name: "nil execution is not checked", binary: "uci", connection: c, execution: nil},
+		{name: "nil connection is not checked", connection: nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got *Utility
 
-			require.NotPanics(t, func() { got = New(tt.binary, tt.connection, tt.execution) })
+			require.NotPanics(t, func() { got = New(tt.connection) })
 
 			require.NotNil(t, got)
-			require.Equal(t, &Utility{connection: tt.connection, execution: tt.execution, binary: tt.binary}, got)
+			require.Equal(t, tt.connection, got.connection)
+			require.Equal(t, "uci", got.binary)
+			require.NotNil(t, got.execution)
 		})
 	}
 }
@@ -439,7 +438,7 @@ func Test_Utility_ProcessContext_Unit(t *testing.T) {
 			}
 
 			e := &mockExecutor{out: tt.runOut, err: tt.runErr}
-			u := New("uci", c, e)
+			u := &Utility{binary: "uci", connection: c, execution: e}
 
 			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
@@ -503,7 +502,7 @@ func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
 			e := &mockExecutor{}
-			u := New(tt.binary, c, e)
+			u := &Utility{binary: tt.binary, connection: c, execution: e}
 
 			_, err := safely(func() (string, error) {
 				return u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
@@ -525,7 +524,7 @@ func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
 	}
 
 	t.Run("binary is checked before the command", func(t *testing.T) {
-		u := New("", &mockConnector{}, &mockExecutor{})
+		u := &Utility{binary: "", connection: &mockConnector{}, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "", Keys: nil})
 
@@ -534,7 +533,7 @@ func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
 	})
 
 	t.Run("command is checked before the keys", func(t *testing.T) {
-		u := New("uci", &mockConnector{}, &mockExecutor{})
+		u := &Utility{binary: "uci", connection: &mockConnector{}, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "", Keys: nil})
 
@@ -543,7 +542,7 @@ func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
 	})
 
 	t.Run("keys are checked before the value", func(t *testing.T) {
-		u := New("uci", &mockConnector{}, &mockExecutor{})
+		u := &Utility{binary: "uci", connection: &mockConnector{}, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "add", Keys: nil, Value: "a b"})
 
@@ -556,7 +555,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 	t.Run("connection is not used when the query is refused", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
 		e := &mockExecutor{}
-		u := New("uci", c, e)
+		u := &Utility{binary: "uci", connection: c, execution: e}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "", Keys: []string{"network"}, UseDelimeter: true, Value: "x"})
 
@@ -570,7 +569,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 
 	t.Run("value is cleared once and the rest is not", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
-		u := New("uci", c, &mockExecutor{})
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "it's"})
 
@@ -581,7 +580,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 
 	t.Run("nothing is cleared without a value", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
-		u := New("uci", c, &mockExecutor{})
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
 
@@ -593,7 +592,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 
 	t.Run("delimiter is asked for once", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
-		u := New("uci", c, &mockExecutor{})
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "get", Keys: []string{"network", "lan"}, UseDelimeter: true})
 
@@ -605,7 +604,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 		keys := []string{"network", "lan", "name"}
 		q := Query{Command: "set", UseEquality: true, Keys: keys, Value: "x", UseDelimeter: true}
 
-		u := New("uci", &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}, &mockExecutor{})
+		u := &Utility{binary: "uci", connection: &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}, execution: &mockExecutor{}}
 
 		_, err := u.ProcessContext(context.Background(), q)
 
@@ -617,7 +616,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 	t.Run("calls do not share state", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
 		e := &mockExecutor{err: errors.New("uci: Entry not found")}
-		u := New("uci", c, e)
+		u := &Utility{binary: "uci", connection: c, execution: e}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "get", Keys: []string{"network", "lan"}})
 		require.ErrorIs(t, err, ErrNotExistingRecord)
@@ -678,7 +677,7 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := &mockExecutor{}
-			u := New("uci", ssh, e)
+			u := &Utility{binary: "uci", connection: ssh, execution: e}
 
 			_, err := u.ProcessContext(context.Background(), tt.query)
 
@@ -691,7 +690,7 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 
 	t.Run("default connection runs the binary itself", func(t *testing.T) {
 		e := &mockExecutor{}
-		u := New("uci", connection.NewConnectionDefault(), e)
+		u := &Utility{binary: "uci", connection: connection.NewConnectionDefault(), execution: e}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
 
@@ -722,7 +721,7 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				e := &mockExecutor{}
-				u := New("uci", connection.NewConnectionDefault(), e)
+				u := &Utility{binary: "uci", connection: connection.NewConnectionDefault(), execution: e}
 
 				_, err := u.ProcessContext(context.Background(), tt.query)
 
@@ -736,7 +735,7 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 
 	t.Run("ssh connection that is not complete", func(t *testing.T) {
 		e := &mockExecutor{}
-		u := New("uci", connection.NewConnectionSSH("", "192.168.1.1", 22, "/root/.ssh/id"), e)
+		u := &Utility{binary: "uci", connection: connection.NewConnectionSSH("", "192.168.1.1", 22, "/root/.ssh/id"), execution: e}
 
 		_, err := u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
 

@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nomssc/go-openwrt/internal/execution"
+	"github.com/nomssc/go-openwrt/tools/execution"
 	"github.com/nomssc/go-openwrt/uci/internal/utility"
 )
 
@@ -88,9 +88,17 @@ func Test_New_Unit(t *testing.T) {
 
 			require.NotNil(t, got)
 			require.Equal(t, tt.target, got.target)
-			require.Equal(t, utility.New("uci", tt.conn, execution.New()), got.utility)
+			require.Equal(t, utility.New(tt.conn), got.utility)
 		})
 	}
+}
+
+func Test_UCI_CloseContext_Unit(t *testing.T) {
+	c := NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
+
+	u := New("network", c)
+
+	require.NoError(t, u.CloseContext(context.Background()))
 }
 
 var errProcessor = errors.New("processor failed")

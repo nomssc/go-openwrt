@@ -1,21 +1,22 @@
 package connection
 
 import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// Both connections must satisfy the interface that the packages use.
-var (
-	_ Connector = (*ConnectionDefault)(nil)
-	_ Connector = (*ConnectionSSH)(nil)
-)
 
-// SSHOptions is what every ssh call has to start with.
-var sshOptions = []string{
+// sshBaseOptions is what every ssh call has to start with, before the
+// multiplexing options that are added per connection.
+var sshBaseOptions = []string{
 	"-o", "BatchMode=yes",
 	"-o", "IdentitiesOnly=yes",
 	"-o", "PasswordAuthentication=no",
@@ -26,6 +27,30 @@ var sshOptions = []string{
 	"-o", "ServerAliveCountMax=2",
 	"-o", "LogLevel=ERROR",
 	"-T",
+}
+
+// expectedSSHOptions returns the full option slice that NewConnectionSSH
+// builds for the given user, address, and port. The ControlPath is derived
+// from the same hash, so it matches what the connection produces.
+func expectedSSHOptions(user, address string, port int) []string {
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%s@%s:%d", user, address, port)))
+	control := filepath.Join(os.TempDir(), fmt.Sprintf("pwssh-%x", hash[:8]))
+
+	return []string{
+		"-o", "BatchMode=yes",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "PasswordAuthentication=no",
+		"-o", "KbdInteractiveAuthentication=no",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ConnectTimeout=5",
+		"-o", "ServerAliveInterval=5",
+		"-o", "ServerAliveCountMax=2",
+		"-o", "LogLevel=ERROR",
+		"-o", "ControlMaster=auto",
+		"-o", "ControlPath=" + control,
+		"-o", "ControlPersist=5m",
+		"-T",
+	}
 }
 
 // Escaping holds the values that the quoting has to survive. The values are
@@ -93,7 +118,7 @@ func Test_NewConnectionSSH_Unit(t *testing.T) {
 			require.Equal(t, tt.port, got.port)
 			require.Equal(t, tt.key, got.key)
 			require.Equal(t, "ssh", got.binary)
-			require.Equal(t, sshOptions, got.options)
+			require.Equal(t, expectedSSHOptions(tt.user, tt.address, tt.port), got.options)
 		})
 	}
 
@@ -103,7 +128,7 @@ func Test_NewConnectionSSH_Unit(t *testing.T) {
 
 		a.options[1] = "changed"
 
-		require.Equal(t, sshOptions, b.options)
+		require.Equal(t, expectedSSHOptions("root", "h", 22), b.options)
 	})
 }
 
@@ -199,60 +224,48 @@ func Test_ConnectionSSH_Route_Unit(t *testing.T) {
 		address string
 		port    int
 		key     string
-		want    []string
 	}{
 		// Valid
-		{
-			name: "usual values", user: "root", address: "192.168.1.1", port: 22, key: "/root/.ssh/id",
-			want: append(append([]string{"ssh"}, sshOptions...), "-i", "/root/.ssh/id", "-p", "22", "root@192.168.1.1"),
-		},
-		{
-			name: "host name and another port", user: "admin", address: "router.lan", port: 2222, key: "/home/a/key",
-			want: append(append([]string{"ssh"}, sshOptions...), "-i", "/home/a/key", "-p", "2222", "admin@router.lan"),
-		},
-		{
-			name: "lowest port", user: "root", address: "h", port: 1, key: "k",
-			want: append(append([]string{"ssh"}, sshOptions...), "-i", "k", "-p", "1", "root@h"),
-		},
-		{
-			name: "highest port", user: "root", address: "h", port: 65535, key: "k",
-			want: append(append([]string{"ssh"}, sshOptions...), "-i", "k", "-p", "65535", "root@h"),
-		},
-		{
-			name: "ipv6 address", user: "root", address: "fe80::1", port: 22, key: "k",
-			want: append(append([]string{"ssh"}, sshOptions...), "-i", "k", "-p", "22", "root@fe80::1"),
-		},
-		{
-			name: "key with a space is one argument", user: "root", address: "h", port: 22, key: "/my keys/id",
-			want: append(append([]string{"ssh"}, sshOptions...), "-i", "/my keys/id", "-p", "22", "root@h"),
-		},
+		{name: "usual values", user: "root", address: "192.168.1.1", port: 22, key: "/root/.ssh/id"},
+		{name: "host name and another port", user: "admin", address: "router.lan", port: 2222, key: "/home/a/key"},
+		{name: "lowest port", user: "root", address: "h", port: 1, key: "k"},
+		{name: "highest port", user: "root", address: "h", port: 65535, key: "k"},
+		{name: "ipv6 address", user: "root", address: "fe80::1", port: 22, key: "k"},
+		{name: "key with a space is one argument", user: "root", address: "h", port: 22, key: "/my keys/id"},
 
 		// Invalid
-		{name: "empty user", user: "", address: "h", port: 22, key: "k", want: nil},
-		{name: "blank user", user: "  ", address: "h", port: 22, key: "k", want: nil},
-		{name: "tab user", user: "\t", address: "h", port: 22, key: "k", want: nil},
-		{name: "empty address", user: "root", address: "", port: 22, key: "k", want: nil},
-		{name: "blank address", user: "root", address: " ", port: 22, key: "k", want: nil},
-		{name: "newline address", user: "root", address: "\n", port: 22, key: "k", want: nil},
-		{name: "zero port", user: "root", address: "h", port: 0, key: "k", want: nil},
-		{name: "negative port", user: "root", address: "h", port: -1, key: "k", want: nil},
-		{name: "empty key", user: "root", address: "h", port: 22, key: "", want: nil},
-		{name: "blank key", user: "root", address: "h", port: 22, key: "   ", want: nil},
-		{name: "tab key", user: "root", address: "h", port: 22, key: "\t", want: nil},
-		{name: "nothing", user: "", address: "", port: 0, key: "", want: nil},
-		{name: "only the user", user: "root", want: nil},
-		{name: "only the port", port: 22, want: nil},
+		{name: "empty user", user: "", address: "h", port: 22, key: "k"},
+		{name: "blank user", user: "  ", address: "h", port: 22, key: "k"},
+		{name: "tab user", user: "\t", address: "h", port: 22, key: "k"},
+		{name: "empty address", user: "root", address: "", port: 22, key: "k"},
+		{name: "blank address", user: "root", address: " ", port: 22, key: "k"},
+		{name: "newline address", user: "root", address: "\n", port: 22, key: "k"},
+		{name: "zero port", user: "root", address: "h", port: 0, key: "k"},
+		{name: "negative port", user: "root", address: "h", port: -1, key: "k"},
+		{name: "empty key", user: "root", address: "h", port: 22, key: ""},
+		{name: "blank key", user: "root", address: "h", port: 22, key: "   "},
+		{name: "tab key", user: "root", address: "h", port: 22, key: "\t"},
+		{name: "nothing", user: "", address: "", port: 0, key: ""},
+		{name: "only the user", user: "root"},
+		{name: "only the port", port: 22},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := NewConnectionSSH(tt.user, tt.address, tt.port, tt.key).Route()
 
-			require.Equal(t, tt.want, got)
-
-			if tt.want == nil {
+			// Invalid inputs produce nil from Route.
+			if strings.TrimSpace(tt.user) == "" || strings.TrimSpace(tt.address) == "" || tt.port <= 0 || strings.TrimSpace(tt.key) == "" {
 				require.Nil(t, got)
+				return
 			}
+
+			expected := append(
+				append([]string{"ssh"}, expectedSSHOptions(tt.user, tt.address, tt.port)...),
+				"-i", tt.key, "-p", fmt.Sprintf("%d", tt.port), fmt.Sprintf("%s@%s", tt.user, tt.address),
+			)
+
+			require.Equal(t, expected, got)
 		})
 	}
 
@@ -267,7 +280,7 @@ func Test_ConnectionSSH_Route_Unit(t *testing.T) {
 
 		require.Equal(t, "ssh", second[0])
 		require.Equal(t, "-o", second[1])
-		require.Equal(t, sshOptions, c.options)
+		require.Equal(t, expectedSSHOptions("root", "h", 22), c.options)
 	})
 
 	t.Run("route does not change the connection", func(t *testing.T) {
@@ -429,4 +442,16 @@ func Test_Connection_Delimit_Functional(t *testing.T) {
 		// shell removes them again.
 		require.Equal(t, "' '", shell(t, strings.Join(remote, " ")))
 	})
+}
+
+func Test_ConnectionDefault_CloseContext_Unit(t *testing.T) {
+	c := NewConnectionDefault()
+
+	require.NoError(t, c.CloseContext(context.Background()))
+}
+
+func Test_ConnectionSSH_CloseContext_Unit(t *testing.T) {
+	c := NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
+
+	require.NoError(t, c.CloseContext(context.Background()))
 }

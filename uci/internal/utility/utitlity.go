@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nomssc/go-openwrt/internal/execution"
-	globalvalidation "github.com/nomssc/go-openwrt/internal/validation"
-	ucivalidation "github.com/nomssc/go-openwrt/uci/internal/tools/validation"
+	"github.com/nomssc/go-openwrt/tools/execution"
+	"github.com/nomssc/go-openwrt/tools/validation"
 	"strings"
 )
 
@@ -38,12 +37,12 @@ type Utility struct {
 	binary string
 }
 
-func New(binary string, c Connector, e Executor) *Utility {
+func New(connection Connector) *Utility {
 	return &Utility{
-		connection: c,
-		execution:  e,
+		connection: connection,
+		execution:  execution.New(),
 
-		binary: binary,
+		binary: "uci",
 	}
 }
 
@@ -56,26 +55,26 @@ type Query struct {
 	UseEquality  bool
 }
 
-func (u *Utility) ProcessContext(ctx context.Context, q Query) (string, error) {
+func (u *Utility) ProcessContext(ctx context.Context, query Query) (string, error) {
 	if strings.TrimSpace(u.binary) == "" {
 		return "", fmt.Errorf("%w, unusable binary", ErrInvalidInput)
 	}
-	if !globalvalidation.IsAlphanumeric(q.Command) {
+	if !validation.IsAlphanumeric(query.Command) {
 		return "", fmt.Errorf("%w, unusable command", ErrInvalidInput)
 	}
-	if !ucivalidation.IsValidKeys(q.Keys) {
+	if !validation.IsValidKeys(query.Keys) {
 		return "", fmt.Errorf("%w, unusable keys", ErrInvalidInput)
 	}
-	if (len(q.Keys) <= 2 && strings.TrimSpace(q.Value) != "") && !globalvalidation.IsAlphanumeric(q.Value) {
+	if (len(query.Keys) <= 2 && strings.TrimSpace(query.Value) != "") && !validation.IsAlphanumeric(query.Value) {
 		return "", fmt.Errorf("%w, unusable ctype", ErrInvalidInput)
 	}
 
-	query := u.buildRequest(q)
-	if len(query) == 0 {
+	command := u.buildRequest(query)
+	if len(command) == 0 {
 		return "", fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
 	}
 
-	out, err := u.execution.RunContext(ctx, query[0], query[1:]...)
+	out, err := u.execution.RunContext(ctx, command[0], command[1:]...)
 	if err != nil {
 		e := err.Error()
 
@@ -101,8 +100,8 @@ func (u *Utility) ProcessContext(ctx context.Context, q Query) (string, error) {
 	return out, nil
 }
 
-func (u *Utility) buildRequest(q Query) []string {
-	if strings.TrimSpace(u.binary) == "" || strings.TrimSpace(q.Command) == "" || len(q.Keys) == 0 {
+func (u *Utility) buildRequest(query Query) []string {
+	if strings.TrimSpace(u.binary) == "" || strings.TrimSpace(query.Command) == "" || len(query.Keys) == 0 {
 		return nil
 	}
 
@@ -115,7 +114,7 @@ func (u *Utility) buildRequest(q Query) []string {
 
 	remote = append(remote, u.binary)
 
-	if q.UseDelimeter {
+	if query.UseDelimeter {
 		delimiter := u.connection.Delimit()
 		if delimiter == "" {
 			return nil
@@ -124,36 +123,36 @@ func (u *Utility) buildRequest(q Query) []string {
 		remote = append(remote, "-d", delimiter)
 	}
 
-	remote = append(remote, q.Command)
+	remote = append(remote, query.Command)
 
 	var strategy []string
 
-	if q.Value != "" {
-		q.Value = u.connection.ClearSymbols(q.Value)
-		if q.Value == "" {
+	if query.Value != "" {
+		query.Value = u.connection.ClearSymbols(query.Value)
+		if query.Value == "" {
 			return nil
 		}
 
-		if q.UseEquality {
-			strategy = append(strategy, fmt.Sprintf("%s=%s", strings.Join(q.Keys, "."), q.Value))
+		if query.UseEquality {
+			strategy = append(strategy, fmt.Sprintf("%s=%s", strings.Join(query.Keys, "."), query.Value))
 		} else {
-			strategy = append(strategy, strings.Join(q.Keys, "."), q.Value)
+			strategy = append(strategy, strings.Join(query.Keys, "."), query.Value)
 		}
 	} else {
-		strategy = append(strategy, strings.Join(q.Keys, "."))
+		strategy = append(strategy, strings.Join(query.Keys, "."))
 	}
 
 	remote = append(remote, strategy...)
 
 	remote = u.connection.PrepareRemote(remote)
 
-	query := make([]string, 0, len(credentials)+len(remote))
-	query = append(query, credentials...)
-	query = append(query, remote...)
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
 
-	if len(query) < 2 {
+	if len(command) < 2 {
 		return nil
 	}
 
-	return query
+	return command
 }

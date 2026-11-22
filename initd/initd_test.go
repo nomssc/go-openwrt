@@ -9,7 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nomssc/go-openwrt/initd/internal/utility"
-	"github.com/nomssc/go-openwrt/internal/execution"
+	"github.com/nomssc/go-openwrt/tools/execution"
+)
+
+// Both connections must satisfy the initd Connector interface, which now
+// requires Close() in addition to Route() and PrepareRemote().
+var (
+	_ Connector = (*ConnectionDefault)(nil)
+	_ Connector = (*ConnectionSSH)(nil)
 )
 
 type ctxKey struct{}
@@ -104,7 +111,7 @@ func Test_New_Unit(t *testing.T) {
 
 			require.NotNil(t, got)
 			require.Equal(t, tt.target, got.target)
-			require.Equal(t, utility.New("/etc/init.d", tt.conn, execution.New()), got.utility)
+			require.Equal(t, utility.New(tt.conn), got.utility)
 		})
 	}
 }
@@ -307,4 +314,16 @@ func Test_InitD_Commands_Unit(t *testing.T) {
 			require.Empty(t, m.calls, tt.name)
 		}
 	})
+}
+
+func Test_ConnectionDefault_Close_Unit(t *testing.T) {
+	c := NewConnectionDefault()
+
+	require.NoError(t, c.CloseContext(context.Background()))
+}
+
+func Test_ConnectionSSH_Close_Unit(t *testing.T) {
+	c := NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
+
+	require.NoError(t, c.CloseContext(context.Background()))
 }

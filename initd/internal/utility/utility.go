@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nomssc/go-openwrt/initd/internal/tools/validation"
-	"github.com/nomssc/go-openwrt/internal/execution"
-	globalvalidation "github.com/nomssc/go-openwrt/internal/validation"
+	"github.com/nomssc/go-openwrt/tools/execution"
+	"github.com/nomssc/go-openwrt/tools/validation"
 )
 
 var (
@@ -33,12 +32,12 @@ type Utility struct {
 	binary string
 }
 
-func New(binary string, c Connector, e Executor) *Utility {
+func New(connection Connector) *Utility {
 	return &Utility{
-		connection: c,
-		execution:  e,
+		connection: connection,
+		execution:  execution.New(),
 
-		binary: binary,
+		binary: "/etc/init.d",
 	}
 }
 
@@ -47,23 +46,23 @@ type Query struct {
 	Command string
 }
 
-func (u *Utility) ProcessContext(ctx context.Context, q Query) (string, error) {
+func (u *Utility) ProcessContext(ctx context.Context, query Query) (string, error) {
 	if strings.TrimSpace(u.binary) == "" {
 		return "", fmt.Errorf("%w, unusable binary", ErrInvalidInput)
 	}
-	if !globalvalidation.IsAlphanumeric(q.Command) {
+	if !validation.IsAlphanumeric(query.Command) {
 		return "", fmt.Errorf("%w, unusable command", ErrInvalidInput)
 	}
-	if !validation.IsValidTarget(q.Target) {
+	if !validation.IsValidTarget(query.Target) {
 		return "", fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
 
-	query := u.buildRequest(q)
-	if len(query) == 0 {
+	command := u.buildRequest(query)
+	if len(command) == 0 {
 		return "", fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
 	}
 
-	out, err := u.execution.RunContext(ctx, query[0], query[1:]...)
+	out, err := u.execution.RunContext(ctx, command[0], command[1:]...)
 	if err != nil {
 		switch {
 		case errors.Is(err, execution.ErrInvalidInput) || errors.Is(err, execution.ErrConnectionImpossible):
@@ -76,8 +75,8 @@ func (u *Utility) ProcessContext(ctx context.Context, q Query) (string, error) {
 	return out, nil
 }
 
-func (u *Utility) buildRequest(q Query) []string {
-	if strings.TrimSpace(u.binary) == "" || strings.TrimSpace(q.Command) == "" || strings.TrimSpace(q.Target) == "" {
+func (u *Utility) buildRequest(query Query) []string {
+	if strings.TrimSpace(u.binary) == "" || strings.TrimSpace(query.Command) == "" || strings.TrimSpace(query.Target) == "" {
 		return nil
 	}
 
@@ -87,17 +86,17 @@ func (u *Utility) buildRequest(q Query) []string {
 	}
 
 	remote := u.connection.PrepareRemote([]string{
-		fmt.Sprintf("%s/%s", u.binary, q.Target),
-		q.Command,
+		fmt.Sprintf("%s/%s", u.binary, query.Target),
+		query.Command,
 	})
 
-	query := make([]string, 0, len(credentials)+len(remote))
-	query = append(query, credentials...)
-	query = append(query, remote...)
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
 
-	if len(query) < 2 {
+	if len(command) < 2 {
 		return nil
 	}
 
-	return query
+	return command
 }

@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/nomssc/go-openwrt/initd/internal/utility"
-	"github.com/nomssc/go-openwrt/internal/execution"
 )
 
 var (
@@ -23,10 +22,11 @@ var (
 )
 
 type Processor interface {
-	ProcessContext(ctx context.Context, q utility.Query) (string, error)
+	ProcessContext(ctx context.Context, query utility.Query) (string, error)
 }
 
 type Connector interface {
+	CloseContext(ctx context.Context) error
 	Route() []string
 	PrepareRemote(arguments []string) []string
 }
@@ -34,17 +34,25 @@ type Connector interface {
 type InitD struct {
 	utility Processor
 
+	connection Connector
+
 	target string
 }
 
-func New(target string, c Connector) *InitD {
+func New(target string, connection Connector) *InitD {
 	initd := &InitD{
-		utility: utility.New("/etc/init.d", c, execution.New()),
+		utility: utility.New(connection),
+
+		connection: connection,
 
 		target: target,
 	}
 
 	return initd
+}
+
+func (i *InitD) CloseContext(ctx context.Context) error {
+	return i.connection.CloseContext(ctx)
 }
 
 func (i *InitD) StartContext(ctx context.Context) error {
@@ -72,12 +80,12 @@ func (i *InitD) process(ctx context.Context, command string) error {
 		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
 
-	q := utility.Query{
+	query := utility.Query{
 		Target:  i.target,
 		Command: command,
 	}
 
-	_, err := i.utility.ProcessContext(ctx, q)
+	_, err := i.utility.ProcessContext(ctx, query)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
