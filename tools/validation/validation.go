@@ -5,12 +5,12 @@ import (
 	"strings"
 )
 
-func IsAlphanumeric(word string) bool {
-	if strings.TrimSpace(word) == "" {
+func IsAlphanumeric(s string) bool {
+	if strings.TrimSpace(s) == "" {
 		return false
 	}
 
-	for _, char := range word {
+	for _, char := range s {
 		if !IsBasic(char) {
 			return false
 		}
@@ -23,6 +23,23 @@ func IsBasic(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
 
+func IsValidTarget(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for i, r := range s {
+		switch {
+		case IsBasic(r):
+		case i > 0 && (r == '.' || r == '-'):
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
 func IsValidKeys(parts []string) bool {
 	n := len(parts)
 
@@ -31,40 +48,8 @@ func IsValidKeys(parts []string) bool {
 	}
 
 	if n >= 2 {
-		component := parts[1]
-		m := len(component)
-
-		if m == 0 {
+		if !IsValidSection(parts[1]) {
 			return false
-		}
-
-		start, end := 0, m
-
-		if component[0] == '@' {
-			start = strings.IndexRune(component, '[')
-			end = m - 1
-
-			if start == -1 || component[end] != ']' {
-				return false
-			}
-
-			_, err := strconv.Atoi(string(component[start+1 : end]))
-			if err != nil {
-				return false
-			}
-
-			end = start
-			start = 1
-		}
-
-		for i, char := range component {
-			if i < start || i >= end {
-				continue
-			}
-
-			if !IsBasic(char) {
-				return false
-			}
 		}
 	}
 
@@ -87,16 +72,38 @@ func IsValidKeys(parts []string) bool {
 	return true
 }
 
-func IsValidTarget(s string) bool {
-	if s == "" {
+func IsValidSection(s string) bool {
+	n := len(s)
+
+	if n == 0 {
 		return false
 	}
 
-	for i, r := range s {
-		switch {
-		case IsBasic(r):
-		case i > 0 && (r == '.' || r == '-'):
-		default:
+	start, end := 0, n
+
+	if s[0] == '@' {
+		start = strings.IndexRune(s, '[')
+		end = n - 1
+
+		if start == -1 || s[end] != ']' {
+			return false
+		}
+
+		_, err := strconv.Atoi(string(s[start+1 : end]))
+		if err != nil {
+			return false
+		}
+
+		end = start
+		start = 1
+	}
+
+	for i, char := range s {
+		if i < start || i >= end {
+			continue
+		}
+
+		if !IsBasic(char) {
 			return false
 		}
 	}
