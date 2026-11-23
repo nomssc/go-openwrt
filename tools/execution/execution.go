@@ -39,16 +39,15 @@ func (e *Execution) RunContext(ctx context.Context, command string, arguments ..
 		var exit *exec.ExitError
 
 		message := strings.TrimSpace(stderr.String())
+		if message == "" {
+			message = err.Error()
+		}
 
 		if errors.As(err, &exit) {
 			switch {
 			case exit.ExitCode() == 255:
 				return "", fmt.Errorf("%w: %s", ErrConnectionImpossible, message)
 			}
-		}
-
-		if message == "" {
-			message = err.Error()
 		}
 
 		return "", fmt.Errorf("%s", message)

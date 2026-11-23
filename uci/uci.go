@@ -216,7 +216,7 @@ func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) 
 		return nil, fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
-	raw, err := u.utility.ViewContext(ctx, "show", append([]string{u.target}, path...), false)
+	raw, err := u.utility.ViewContext(ctx, "get", append([]string{u.target}, path...), false)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}

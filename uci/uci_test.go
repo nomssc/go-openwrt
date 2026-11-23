@@ -755,7 +755,7 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 				require.Empty(t, m.viewCalls)
 			} else {
 				require.Len(t, m.viewCalls, 1)
-				require.Equal(t, "show", m.viewCalls[0].command)
+				require.Equal(t, "get", m.viewCalls[0].command)
 				require.Equal(t, tt.wantPath, m.viewCalls[0].path)
 				require.False(t, m.viewCalls[0].delimit)
 				require.Same(t, ctx, m.viewCalls[0].ctx)
