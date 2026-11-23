@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,10 +42,6 @@ type mockConnector struct {
 
 	routeCalls   int
 	prepareCalls [][]string
-}
-
-func (m *mockConnector) Close() error {
-	return nil
 }
 
 func (m *mockConnector) Route() []string {
@@ -122,7 +117,7 @@ func Test_New_Unit(t *testing.T) {
 		// Valid
 		{name: "usual values", connection: c},
 
-		// New only stores what it is given: ProcessContext refuses what is not usable
+		// New only stores what it is given: QueryContext refuses what is not usable
 		{name: "nil connection is not checked", connection: nil},
 	}
 
@@ -140,182 +135,183 @@ func Test_New_Unit(t *testing.T) {
 	}
 }
 
-type processCase struct {
+type queryCase struct {
 	name string
 
-	query Query
+	service string
+	command string
 
-	route        []string // The mock answers with ssh and host when it is not set.
-	noRoute      bool
+	route        []string // The mock answers with ssh and host when it is nil.
+	routeEmpty   bool     // The mock answers with no credentials at all.
 	prepareEmpty bool
 
 	runOut string
 	runErr error
 
-	wantCommand   string   // The first part of the route when it is not set.
-	wantArguments []string // Everything after the command.
-	wantOut       string
-	wantErrs      []error
-	wantSub       string
-	wantRunCalls  int
+	wantExec     []string // The command followed by its arguments.
+	wantOut      string
+	wantErrs     []error
+	wantSub      string
+	wantRunCalls int
 }
 
-func processCases() []processCase {
-	var (
-		errUnknown = errors.New("something else")
-
-		invalidCommands = []string{
-			"", " ", "   ", "\t", "\n", " \t\n",
-			"a b", " start", "start ", "start\n", "st-art", "st.art", "st/art", "start;reboot", "start'", "start; reboot #",
-			"$(reboot)", "`reboot`", "a&b", "a|b", "*", "-h", "--help", "żółw",
-		}
-
-		invalidTargets = []string{
-			"", " ", "   ", "\t", "\n", " \t\n",
-			"a/b", "/etc/init.d/network", "../network", "..", ".", ".hidden", "-network", "--help",
-			"my service", " network", "network ", "network\n", "a\nb", "a;b", "a'b", "a'; reboot #", `a"b`,
-			"$(reboot)", "`reboot`", "a&b", "a|b", "*", "żółw",
-		}
-	)
-
-	cases := []processCase{
+func Test_Utility_QueryContext_Unit(t *testing.T) {
+	tests := []queryCase{
 		// Valid: commands
 		{
-			name: "start", query: Query{Target: "network", Command: "start"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
+			name: "start", service: "network", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
 		},
 		{
-			name: "stop", query: Query{Target: "network", Command: "stop"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:stop"}, wantRunCalls: 1,
+			name: "stop", service: "network", command: "stop",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:stop"}, wantRunCalls: 1,
 		},
 		{
-			name: "restart", query: Query{Target: "network", Command: "restart"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:restart"}, wantRunCalls: 1,
+			name: "restart", service: "network", command: "restart",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:restart"}, wantRunCalls: 1,
 		},
 		{
-			name: "enable", query: Query{Target: "network", Command: "enable"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:enable"}, wantRunCalls: 1,
+			name: "enable", service: "network", command: "enable",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:enable"}, wantRunCalls: 1,
 		},
 		{
-			name: "disable", query: Query{Target: "network", Command: "disable"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:disable"}, wantRunCalls: 1,
+			name: "disable", service: "network", command: "disable",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:disable"}, wantRunCalls: 1,
 		},
 		{
-			name: "command is not checked against a list", query: Query{Target: "network", Command: "reload"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:reload"}, wantRunCalls: 1,
+			name: "command is not checked against a list", service: "network", command: "reload",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:reload"}, wantRunCalls: 1,
 		},
 		{
-			name: "command with digits and an underscore", query: Query{Target: "network", Command: "Re_load2"},
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:Re_load2"}, wantRunCalls: 1,
+			name: "command with digits and an underscore", service: "network", command: "Re_load2",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:Re_load2"}, wantRunCalls: 1,
 		},
 
-		// Valid: targets
+		// Valid: services
 		{
-			name: "target with a dash", query: Query{Target: "my-service", Command: "start"},
-			wantArguments: []string{"host", "P:/etc/init.d/my-service", "P:start"}, wantRunCalls: 1,
+			name: "service with a dash", service: "my-service", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/my-service", "P:start"}, wantRunCalls: 1,
 		},
 		{
-			name: "target with a dot", query: Query{Target: "dnsmasq.main", Command: "start"},
-			wantArguments: []string{"host", "P:/etc/init.d/dnsmasq.main", "P:start"}, wantRunCalls: 1,
+			name: "service with a dot", service: "dnsmasq.main", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/dnsmasq.main", "P:start"}, wantRunCalls: 1,
 		},
 		{
-			name: "target with a dash, a dot and an underscore", query: Query{Target: "my-service_v2.d", Command: "start"},
-			wantArguments: []string{"host", "P:/etc/init.d/my-service_v2.d", "P:start"}, wantRunCalls: 1,
+			name: "service with a dash, a dot and an underscore", service: "my-service_v2.d", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/my-service_v2.d", "P:start"}, wantRunCalls: 1,
 		},
 		{
-			name: "target with a digit first", query: Query{Target: "6relayd", Command: "start"},
-			wantArguments: []string{"host", "P:/etc/init.d/6relayd", "P:start"}, wantRunCalls: 1,
+			name: "service with a digit first", service: "6relayd", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/6relayd", "P:start"}, wantRunCalls: 1,
+		},
+
+		// Valid: only blank values are refused
+		{
+			name: "service with spaces is passed on", service: "my service", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/my service", "P:start"}, wantRunCalls: 1,
+		},
+		{
+			name: "service with a slash is passed on", service: "../network", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/../network", "P:start"}, wantRunCalls: 1,
+		},
+		{
+			name: "command with spaces is passed on", service: "network", command: "a b",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:a b"}, wantRunCalls: 1,
+		},
+		{
+			name: "service with a command is passed on", service: "a'; reboot #", command: "start",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/a'; reboot #", "P:start"}, wantRunCalls: 1,
 		},
 
 		// Valid: route
 		{
-			name: "route of one part", query: Query{Target: "network", Command: "start"}, route: []string{"ssh"},
-			wantArguments: []string{"P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
+			name: "route of one part", service: "network", command: "start", route: []string{"ssh"},
+			wantExec: []string{"ssh", "P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
 		},
 		{
-			name: "route of many parts", query: Query{Target: "network", Command: "start"}, route: []string{"ssh", "-i", "key", "root@host"},
-			wantArguments: []string{"-i", "key", "root@host", "P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
+			name: "route of many parts", service: "network", command: "start", route: []string{"ssh", "-i", "key", "root@host"},
+			wantExec: []string{"ssh", "-i", "key", "root@host", "P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
 		},
 		{
-			name: "empty route runs the script itself", query: Query{Target: "network", Command: "start"}, route: []string{},
-			wantCommand: "P:/etc/init.d/network", wantArguments: []string{"P:start"}, wantRunCalls: 1,
+			name: "empty route runs the script itself", service: "network", command: "start", routeEmpty: true,
+			wantExec: []string{"P:/etc/init.d/network", "P:start"}, wantRunCalls: 1,
 		},
 
 		// Valid: output
 		{
-			name: "output is returned as it is", query: Query{Target: "network", Command: "start"}, runOut: "  started\n\n",
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantOut: "  started\n\n", wantRunCalls: 1,
+			name: "output is ignored", service: "network", command: "start", runOut: "  started\n\n",
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"}, wantOut: "", wantRunCalls: 1,
 		},
-		{
-			name: "no output", query: Query{Target: "network", Command: "start"}, runOut: "",
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantOut: "", wantRunCalls: 1,
-		},
+
+		// Invalid: service
+		{name: "empty service", service: "", command: "start", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable service"},
+		{name: "single space service", service: " ", command: "start", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable service"},
+		{name: "whitespace service", service: " \t\n", command: "start", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable service"},
+
+		// Invalid: command
+		{name: "empty command", service: "network", command: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "single space command", service: "network", command: " ", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "whitespace command", service: "network", command: " \t\n", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "service is checked before the command", service: "", command: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable service"},
 
 		// Invalid: query
-		{name: "no route", query: Query{Target: "network", Command: "start"}, noRoute: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing"},
-		{name: "remote that is lost", query: Query{Target: "network", Command: "start"}, route: []string{"ssh"}, prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing"},
-		{name: "empty route and a remote that is lost", query: Query{Target: "network", Command: "start"}, route: []string{}, prepareEmpty: true, wantErrs: []error{ErrWrongQuery}},
-
-		// Invalid: execution, errors of the execution
 		{
-			name: "execution refuses the input", query: Query{Target: "network", Command: "start"},
-			runErr:        fmt.Errorf("%w, unusable command", execution.ErrInvalidInput),
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantErrs: []error{execution.ErrInvalidInput}, wantRunCalls: 1,
+			name: "route of one part and a lost remote", service: "network", command: "start", route: []string{"ssh"},
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
 		},
 		{
-			name: "connection is impossible", query: Query{Target: "network", Command: "start"},
-			runErr:        fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantErrs: []error{execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantRunCalls: 1,
+			name: "empty route and a lost remote", service: "network", command: "start", routeEmpty: true,
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
 		},
 
-		// Invalid: execution, anything else
+		// Invalid: execution
 		{
-			name: "script fails", query: Query{Target: "network", Command: "start"},
-			runErr:        errUnknown,
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantErrs: []error{ErrExecutionFailure, errUnknown}, wantSub: "something else", wantRunCalls: 1,
+			name: "execution refuses the input", service: "network", command: "start",
+			runErr:   fmt.Errorf("%w, unusable command", execution.ErrInvalidInput),
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"},
+			wantErrs: []error{execution.ErrInvalidInput}, wantRunCalls: 1,
 		},
 		{
-			name: "text of uci is not mapped", query: Query{Target: "network", Command: "start"},
-			runErr:        errors.New("uci: Entry not found"),
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
+			name: "connection is impossible", service: "network", command: "start",
+			runErr:   fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"},
+			wantErrs: []error{execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantRunCalls: 1,
 		},
 		{
-			name: "error without a message", query: Query{Target: "network", Command: "start"},
-			runErr:        errors.New(""),
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
+			name: "script fails", service: "network", command: "start",
+			runErr:   errors.New("exit status 1"),
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"},
+			wantErrs: []error{ErrExecutionFailure}, wantSub: "exit status 1", wantRunCalls: 1,
 		},
 		{
-			name: "output is dropped when the script fails", query: Query{Target: "network", Command: "start"},
-			runOut: "partial", runErr: errUnknown,
-			wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}, wantErrs: []error{ErrExecutionFailure, errUnknown}, wantRunCalls: 1,
+			name: "text of uci is not mapped", service: "network", command: "start",
+			runErr:   errors.New("uci: Entry not found"),
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"},
+			wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
+		},
+		{
+			name: "error without a message", service: "network", command: "start",
+			runErr:   errors.New(""),
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"},
+			wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
+		},
+		{
+			name: "output is dropped when the script fails", service: "network", command: "start",
+			runOut: "partial", runErr: errors.New("exit status 1"),
+			wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"},
+			wantErrs: []error{ErrExecutionFailure}, wantOut: "", wantRunCalls: 1,
 		},
 	}
 
-	// Invalid: command
-	for _, command := range invalidCommands {
-		cases = append(cases, processCase{
-			name: fmt.Sprintf("invalid command %q", command), query: Query{Target: "network", Command: command},
-			wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command",
-		})
-	}
-
-	// Invalid: target
-	for _, target := range invalidTargets {
-		cases = append(cases, processCase{
-			name: fmt.Sprintf("invalid target %q", target), query: Query{Target: target, Command: "start"},
-			wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target",
-		})
-	}
-
-	return cases
-}
-
-func Test_Utility_ProcessContext_Unit(t *testing.T) {
-	for _, tt := range processCases() {
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &mockConnector{route: tt.route, prepareEmpty: tt.prepareEmpty}
-			if c.route == nil && !tt.noRoute {
+
+			if c.route == nil && !tt.routeEmpty {
 				c.route = []string{"ssh", "host"}
+			}
+			if tt.routeEmpty {
+				c.route = []string{}
 			}
 
 			e := &mockExecutor{out: tt.runOut, err: tt.runErr}
@@ -323,7 +319,7 @@ func Test_Utility_ProcessContext_Unit(t *testing.T) {
 
 			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			got, err := safely(func() (string, error) { return u.ProcessContext(ctx, tt.query) })
+			got, err := safely(func() (string, error) { return "", u.QueryContext(ctx, tt.service, tt.command) })
 
 			if len(tt.wantErrs) == 0 {
 				require.NoError(t, err)
@@ -348,36 +344,28 @@ func Test_Utility_ProcessContext_Unit(t *testing.T) {
 			if tt.wantRunCalls == 1 {
 				first := e.calls[0]
 
-				wantCommand := tt.wantCommand
-				if wantCommand == "" {
-					wantCommand = c.route[0]
-				}
-
-				require.Equal(t, wantCommand, first.command)
-				require.Equal(t, tt.wantArguments, first.arguments)
+				require.Equal(t, tt.wantExec, append([]string{first.command}, first.arguments...))
 				require.Same(t, ctx, first.ctx)
 			}
 		})
 	}
 }
 
-func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
+func Test_Utility_QueryContext_Binary_Unit(t *testing.T) {
 	tests := []struct {
 		name   string
 		binary string
 
-		wantArguments []string
-		wantErrs      []error
+		wantExec []string
 	}{
 		// Valid
-		{name: "usual directory", binary: "/etc/init.d", wantArguments: []string{"host", "P:/etc/init.d/network", "P:start"}},
-		{name: "another directory", binary: "/tmp/rc.d", wantArguments: []string{"host", "P:/tmp/rc.d/network", "P:start"}},
-		{name: "relative directory", binary: "init.d", wantArguments: []string{"host", "P:init.d/network", "P:start"}},
+		{name: "usual directory", binary: "/etc/init.d", wantExec: []string{"ssh", "host", "P:/etc/init.d/network", "P:start"}},
+		{name: "another directory", binary: "/tmp/rc.d", wantExec: []string{"ssh", "host", "P:/tmp/rc.d/network", "P:start"}},
+		{name: "relative directory", binary: "init.d", wantExec: []string{"ssh", "host", "P:init.d/network", "P:start"}},
 
-		// Invalid
-		{name: "empty", binary: "", wantErrs: []error{ErrInvalidInput}},
-		{name: "single space", binary: " ", wantErrs: []error{ErrInvalidInput}},
-		{name: "whitespace", binary: " \t\n", wantErrs: []error{ErrInvalidInput}},
+		// The binary is only set by New; the method passes it on as it is
+		{name: "empty is passed on", binary: "", wantExec: []string{"ssh", "host", "P:/network", "P:start"}},
+		{name: "space is passed on", binary: " ", wantExec: []string{"ssh", "host", "P: /network", "P:start"}},
 	}
 
 	for _, tt := range tests {
@@ -386,59 +374,29 @@ func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
 			e := &mockExecutor{}
 			u := &Utility{binary: tt.binary, connection: c, execution: e}
 
-			_, err := safely(func() (string, error) {
-				return u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
-			})
+			require.NoError(t, u.QueryContext(context.Background(), "network", "start"))
 
-			if len(tt.wantErrs) == 0 {
-				require.NoError(t, err)
-				require.Len(t, e.calls, 1)
-				require.Equal(t, tt.wantArguments, e.calls[0].arguments)
-
-				return
-			}
-
-			require.Error(t, err)
-			requireOnly(t, err, tt.wantErrs...)
-			require.Contains(t, err.Error(), "unusable binary")
-			require.Empty(t, e.calls)
+			require.Len(t, e.calls, 1)
+			require.Equal(t, tt.wantExec, append([]string{e.calls[0].command}, e.calls[0].arguments...))
 		})
 	}
-
-	t.Run("binary is checked before the command", func(t *testing.T) {
-		u := &Utility{binary: "", connection: &mockConnector{}, execution: &mockExecutor{}}
-
-		_, err := u.ProcessContext(context.Background(), Query{Target: "", Command: ""})
-
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.Contains(t, err.Error(), "unusable binary")
-	})
-
-	t.Run("command is checked before the target", func(t *testing.T) {
-		u := &Utility{binary: "/etc/init.d", connection: &mockConnector{}, execution: &mockExecutor{}}
-
-		_, err := u.ProcessContext(context.Background(), Query{Target: "", Command: ""})
-
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.Contains(t, err.Error(), "unusable command")
-	})
 }
 
-func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
+func Test_Utility_QueryContext_Connection_Unit(t *testing.T) {
 	t.Run("connection is not used when the query is refused", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}}
 		e := &mockExecutor{}
 		u := &Utility{binary: "/etc/init.d", connection: c, execution: e}
 
-		for _, q := range []Query{
-			{Target: "network", Command: ""},
-			{Target: "", Command: "start"},
-			{Target: "a/b", Command: "start"},
-			{Target: "network", Command: "a b"},
+		for _, query := range []struct{ service, command string }{
+			{service: "network", command: ""},
+			{service: "", command: "start"},
+			{service: "", command: ""},
+			{service: " \t\n", command: " \t\n"},
 		} {
-			_, err := u.ProcessContext(context.Background(), q)
+			err := u.QueryContext(context.Background(), query.service, query.command)
 
-			require.ErrorIs(t, err, ErrInvalidInput, "%+v", q)
+			require.ErrorIs(t, err, ErrInvalidInput, "%+v", query)
 		}
 
 		require.Zero(t, c.routeCalls)
@@ -450,23 +408,10 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}}
 		u := &Utility{binary: "/etc/init.d", connection: c, execution: &mockExecutor{}}
 
-		_, err := u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
+		require.NoError(t, u.QueryContext(context.Background(), "network", "start"))
 
-		require.NoError(t, err)
 		require.Equal(t, 1, c.routeCalls)
 		require.Equal(t, [][]string{{"/etc/init.d/network", "start"}}, c.prepareCalls)
-	})
-
-	t.Run("remote is not prepared without a route", func(t *testing.T) {
-		c := &mockConnector{}
-		e := &mockExecutor{}
-		u := &Utility{binary: "/etc/init.d", connection: c, execution: e}
-
-		_, err := u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
-
-		require.ErrorIs(t, err, ErrWrongQuery)
-		require.Equal(t, 1, c.routeCalls)
-		require.Empty(t, e.calls)
 	})
 
 	t.Run("calls do not share state", func(t *testing.T) {
@@ -474,16 +419,12 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 		e := &mockExecutor{err: errors.New("exit status 1")}
 		u := &Utility{binary: "/etc/init.d", connection: c, execution: e}
 
-		_, err := u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
+		err := u.QueryContext(context.Background(), "network", "start")
 		require.ErrorIs(t, err, ErrExecutionFailure)
 
 		e.err = nil
-		e.out = "ok"
 
-		got, err := u.ProcessContext(context.Background(), Query{Target: "firewall", Command: "stop"})
-
-		require.NoError(t, err)
-		require.Equal(t, "ok", got)
+		require.NoError(t, u.QueryContext(context.Background(), "firewall", "stop"))
 		require.Equal(t, []string{"host", "P:/etc/init.d/firewall", "P:stop"}, e.calls[1].arguments)
 	})
 
@@ -494,9 +435,8 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 		c := &mockConnector{route: route}
 		u := &Utility{binary: "/etc/init.d", connection: c, execution: &mockExecutor{}}
 
-		_, err := u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
+		require.NoError(t, u.QueryContext(context.Background(), "network", "start"))
 
-		require.NoError(t, err)
 		require.Equal(t, []string{"ssh", "host"}, route)
 		require.Equal(t, make([]string, 6), route[2:8], "the spare room of the route must stay untouched")
 	})
@@ -504,7 +444,7 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 
 // The real connections quote the query in their own way, so what reaches the
 // executor is checked with each of them.
-func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
+func Test_Utility_QueryContext_Real_Unit(t *testing.T) {
 	ssh := connection.NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
 	route := ssh.Route()
 
@@ -512,7 +452,7 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 		e := &mockExecutor{}
 		u := &Utility{binary: "/etc/init.d", connection: ssh, execution: e}
 
-		_, err := u.ProcessContext(context.Background(), Query{Target: "my-service_v2.d", Command: "restart"})
+		err := u.QueryContext(context.Background(), "my-service_v2.d", "restart")
 
 		require.NoError(t, err)
 		require.Len(t, e.calls, 1)
@@ -524,7 +464,7 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 		e := &mockExecutor{}
 		u := &Utility{binary: "/etc/init.d", connection: connection.NewConnectionDefault(), execution: e}
 
-		_, err := u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
+		err := u.QueryContext(context.Background(), "network", "start")
 
 		require.NoError(t, err)
 		require.Len(t, e.calls, 1)
@@ -532,31 +472,31 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 		require.Equal(t, []string{"start"}, e.calls[0].arguments)
 	})
 
-	t.Run("ssh connection that is not complete", func(t *testing.T) {
-		for _, c := range []*connection.ConnectionSSH{
-			connection.NewConnectionSSH("", "192.168.1.1", 22, "/root/.ssh/id"),
-			connection.NewConnectionSSH("root", "", 22, "/root/.ssh/id"),
-			connection.NewConnectionSSH("root", "192.168.1.1", 0, "/root/.ssh/id"),
-			connection.NewConnectionSSH("root", "192.168.1.1", 22, ""),
-		} {
-			e := &mockExecutor{}
-			u := &Utility{binary: "/etc/init.d", connection: c, execution: e}
+	t.Run("ssh connection that is not complete is not refused here", func(t *testing.T) {
+		c := connection.NewConnectionSSH("", "192.168.1.1", 0, "")
+		wantRoute := c.Route()
 
-			_, err := u.ProcessContext(context.Background(), Query{Target: "network", Command: "start"})
+		e := &mockExecutor{}
+		u := &Utility{binary: "/etc/init.d", connection: c, execution: e}
 
-			require.ErrorIs(t, err, ErrWrongQuery)
-			require.Empty(t, e.calls)
-		}
+		err := u.QueryContext(context.Background(), "network", "start")
+
+		require.NoError(t, err)
+		require.Len(t, e.calls, 1)
+		require.Equal(t, wantRoute[0], e.calls[0].command)
+		require.Equal(t,
+			append(append([]string(nil), wantRoute[1:]...), "'/etc/init.d/network'", "'start'"),
+			e.calls[0].arguments,
+		)
 	})
 
-	t.Run("a target that is refused never reaches the connection", func(t *testing.T) {
+	t.Run("an unsafe service is passed on", func(t *testing.T) {
 		e := &mockExecutor{}
 		u := &Utility{binary: "/etc/init.d", connection: ssh, execution: e}
 
-		_, err := u.ProcessContext(context.Background(), Query{Target: "a'; reboot #", Command: "start"})
+		err := u.QueryContext(context.Background(), "a'; reboot #", "start")
 
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.False(t, strings.Contains(fmt.Sprint(e.calls), "reboot"))
-		require.Empty(t, e.calls)
+		require.NoError(t, err)
+		require.Len(t, e.calls, 1)
 	})
 }

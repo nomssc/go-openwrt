@@ -22,7 +22,11 @@ var (
 )
 
 type Processor interface {
-	ProcessContext(ctx context.Context, query utility.Query) (string, error)
+	ManageContext(ctx context.Context, command string, path []string) error
+	CreateContext(ctx context.Context, path string, value string) (string, error)
+	DeleteContext(ctx context.Context, path []string) error
+	ChangeContext(ctx context.Context, command string, path []string, value string) error
+	ViewContext(ctx context.Context, command string, path []string, delimit bool) (string, error)
 }
 
 type Connector interface {
@@ -65,12 +69,7 @@ func (u *UCI) CommitContext(ctx context.Context, path ...string) error {
 		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
-	query := utility.Query{
-		Command: "commit",
-		Keys:    append([]string{u.target}, path...),
-	}
-
-	_, err := u.utility.ProcessContext(ctx, query)
+	err := u.utility.ManageContext(ctx, "commit", append([]string{u.target}, path...))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
@@ -86,12 +85,7 @@ func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
 		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
-	query := utility.Query{
-		Command: "revert",
-		Keys:    append([]string{u.target}, path...),
-	}
-
-	_, err := u.utility.ProcessContext(ctx, query)
+	err := u.utility.ManageContext(ctx, "revert", append([]string{u.target}, path...))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
@@ -99,52 +93,36 @@ func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
 	return nil
 }
 
-func (u *UCI) AddContext(ctx context.Context, stype string) (string, error) {
+func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
 	if strings.TrimSpace(u.target) == "" {
 		return "", fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
-	if strings.TrimSpace(stype) == "" {
+	if strings.TrimSpace(tt) == "" {
 		return "", fmt.Errorf("%w, unusable type", ErrInvalidInput)
 	}
 
-	query := utility.Query{
-		Command: "add",
-		Keys:    []string{u.target},
-		Value:   stype,
-	}
-
-	lines, err := u.utility.ProcessContext(ctx, query)
+	raw, err := u.utility.CreateContext(ctx, u.target, tt)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
 
-	values := toValues(lines)
-	if len(values) == 0 {
-		return "", fmt.Errorf("%w, no section name received", ErrEmptyResult)
+	name, ok := toValue(raw)
+	if !ok {
+		return "", fmt.Errorf("%w, no name received", ErrEmptyResult)
 	}
 
-	return strings.Join(values, ""), nil
+	return strings.Join(name, ""), nil
 }
 
-func (u *UCI) AddListContext(ctx context.Context, path []string, value string) error {
+func (u *UCI) DeleteContext(ctx context.Context, path ...string) error {
 	if strings.TrimSpace(u.target) == "" {
 		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
-	if len(path) != 2 {
+	if len(path) > 2 {
 		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
-	}
 
-	query := utility.Query{
-		Command:     "add_list",
-		Keys:        append([]string{u.target}, path...),
-		Value:       value,
-		UseEquality: true,
-	}
-
-	_, err := u.utility.ProcessContext(ctx, query)
+	err := u.utility.DeleteContext(ctx, append([]string{u.target}, path...))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
@@ -152,25 +130,56 @@ func (u *UCI) AddListContext(ctx context.Context, path []string, value string) e
 	return nil
 }
 
-func (u *UCI) DeleteListContext(ctx context.Context, path []string, value string) error {
+func (u *UCI) SetContext(ctx context.Context, value string, path ...string) error {
 	if strings.TrimSpace(u.target) == "" {
 		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if len(path) != 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 	if strings.TrimSpace(value) == "" {
 		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
 	}
-
-	query := utility.Query{
-		Command:     "del_list",
-		Keys:        append([]string{u.target}, path...),
-		Value:       value,
-		UseEquality: true,
+	if len(path) == 0 || len(path) > 2 {
+		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
-	_, err := u.utility.ProcessContext(ctx, query)
+	err := u.utility.ChangeContext(ctx, "set", append([]string{u.target}, path...), value)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+	}
+
+	return nil
+}
+
+func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) error {
+	if strings.TrimSpace(u.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
+	}
+	if len(path) != 2 {
+		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	}
+
+	err := u.utility.ChangeContext(ctx, "add_list", append([]string{u.target}, path...), value)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+	}
+
+	return nil
+}
+
+func (u *UCI) DeleteListContext(ctx context.Context, value string, path ...string) error {
+	if strings.TrimSpace(u.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
+	}
+	if len(path) != 2 {
+		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	}
+
+	err := u.utility.ChangeContext(ctx, "del_list", append([]string{u.target}, path...), value)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
@@ -186,106 +195,48 @@ func (u *UCI) ShowContext(ctx context.Context, path ...string) (Poly, error) {
 		return Poly{}, fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
-	query := utility.Query{
-		Command: "show",
-		Keys:    append([]string{u.target}, path...),
-	}
-
-	lines, err := u.utility.ProcessContext(ctx, query)
+	raw, err := u.utility.ViewContext(ctx, "show", append([]string{u.target}, path...), false)
 	if err != nil {
 		return Poly{}, fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
 
-	poly := toPoly(lines)
-	if len(poly.sections) == 0 && len(poly.ctypes) == 0 {
+	poly, ok := toPoly(raw)
+	if !ok {
 		return Poly{}, fmt.Errorf("%w, no entries received", ErrEmptyResult)
 	}
 
 	return poly, nil
 }
 
-func (u *UCI) GetContext(ctx context.Context, path []string) ([]string, error) {
+func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) {
 	if strings.TrimSpace(u.target) == "" {
 		return nil, fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
-
 	if len(path) == 0 || len(path) > 2 {
 		return nil, fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
-	query := utility.Query{
-		Command:      "get",
-		Keys:         append([]string{u.target}, path...),
-		UseDelimeter: true,
-	}
-
-	lines, err := u.utility.ProcessContext(ctx, query)
+	raw, err := u.utility.ViewContext(ctx, "show", append([]string{u.target}, path...), false)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}
 
-	var values []string
-
 	switch len(path) {
 	case 1:
-		stype := toType(lines)
-		if stype == "" {
+		tt, ok := toType(raw)
+		if !ok {
 			return nil, fmt.Errorf("%w, no type received", ErrEmptyResult)
 		}
 
-		values = []string{stype}
+		return []string{tt}, nil
 	case 2:
-		values = toValues(lines)
-		if len(values) == 0 {
-			return nil, fmt.Errorf("%w, no values received", ErrEmptyResult)
+		value, ok := toValue(raw)
+		if !ok {
+			return nil, fmt.Errorf("%w, no value received", ErrEmptyResult)
 		}
+
+		return value, nil
 	}
 
-	return values, nil
-}
-
-func (u *UCI) SetContext(ctx context.Context, path []string, value string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-
-	if len(path) == 0 || len(path) > 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
-	}
-
-	query := utility.Query{
-		Command:     "set",
-		Keys:        append([]string{u.target}, path...),
-		Value:       value,
-		UseEquality: true,
-	}
-
-	_, err := u.utility.ProcessContext(ctx, query)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
-	}
-
-	return nil
-}
-
-func (u *UCI) DeleteContext(ctx context.Context, path []string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-
-	if len(path) == 0 || len(path) > 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
-	}
-
-	query := utility.Query{
-		Command: "delete",
-		Keys:    append([]string{u.target}, path...),
-	}
-
-	_, err := u.utility.ProcessContext(ctx, query)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
-	}
-
-	return nil
+	return nil, nil
 }

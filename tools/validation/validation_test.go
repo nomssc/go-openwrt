@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func Test_IsAlphanumeric_Unit(t *testing.T) {
+func Test_isAllowed_Unit(t *testing.T) {
 	tests := []struct {
 		name string
 		in   rune
@@ -53,55 +53,139 @@ func Test_IsAlphanumeric_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, IsBasic(tt.in))
+			require.Equal(t, tt.want, isAllowed(tt.in))
 		})
 	}
 }
 
-func Test_IsBasic_Unit(t *testing.T) {
+// words holds the strings that a key and a type have to accept. Both are
+// checked the same way, so they share the cases.
+var words = []struct {
+	name string
+	in   string
+	want bool
+}{
+	// Valid
+	{name: "lowercase letters", in: "lan", want: true},
+	{name: "uppercase letters", in: "WAN", want: true},
+	{name: "mixed case", in: "wAn", want: true},
+	{name: "digits only", in: "123", want: true},
+	{name: "letters and digits", in: "wan6", want: true},
+	{name: "with underscore", in: "wan_6", want: true},
+	{name: "underscore only", in: "_", want: true},
+	{name: "leading underscore", in: "_private", want: true},
+	{name: "trailing underscore", in: "name_", want: true},
+	{name: "single char", in: "a", want: true},
+	{name: "everything allowed", in: "aZ_09", want: true},
+
+	// Invalid: empty and whitespace
+	{name: "empty", in: "", want: false},
+	{name: "single space", in: " ", want: false},
+	{name: "only whitespace", in: " \t\n", want: false},
+	{name: "inner space", in: "a b", want: false},
+	{name: "leading space", in: " lan", want: false},
+	{name: "trailing space", in: "lan ", want: false},
+	{name: "trailing newline", in: "lan\n", want: false},
+
+	// Invalid: special characters
+	{name: "dash", in: "a-b", want: false},
+	{name: "dot", in: "a.b", want: false},
+	{name: "at sign", in: "a@b", want: false},
+	{name: "brackets", in: "a[0]", want: false},
+	{name: "single special char", in: "-", want: false},
+
+	// Invalid: non-ascii
+	{name: "non-ascii letter", in: "über", want: false},
+	{name: "cjk", in: "世界", want: false},
+	{name: "emoji", in: "lan😀", want: false},
+}
+
+func Test_IsValidKey_Unit(t *testing.T) {
+	for _, tt := range words {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, IsValidKey(tt.in))
+		})
+	}
+}
+
+func Test_IsValidType_Unit(t *testing.T) {
+	for _, tt := range words {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, IsValidType(tt.in))
+		})
+	}
+}
+
+func Test_IsValidSection_Unit(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
 		want bool
 	}{
-		// Valid
-		{name: "lowercase letters", in: "lan", want: true},
-		{name: "uppercase letters", in: "WAN", want: true},
-		{name: "mixed case", in: "wAn", want: true},
-		{name: "digits only", in: "123", want: true},
-		{name: "letters and digits", in: "wan6", want: true},
-		{name: "with underscore", in: "wan_6", want: true},
+		// Valid: named sections
+		{name: "lowercase", in: "lan", want: true},
+		{name: "upper case", in: "LAN", want: true},
+		{name: "digits only", in: "0", want: true},
 		{name: "underscore only", in: "_", want: true},
-		{name: "leading underscore", in: "_private", want: true},
-		{name: "trailing underscore", in: "name_", want: true},
-		{name: "single char", in: "a", want: true},
-		{name: "everything allowed", in: "aZ_09", want: true},
+		{name: "letters, digits and underscore", in: "wan_6", want: true},
+
+		// Valid: anonymous sections
+		{name: "anonymous section", in: "@rule[0]", want: true},
+		{name: "anonymous section with a long index", in: "@rule[12]", want: true},
+		{name: "anonymous section counted from the end", in: "@rule[-1]", want: true},
+		{name: "anonymous section with a positive index", in: "@rule[+1]", want: true},
+		{name: "anonymous section without a type", in: "@[0]", want: true},
+		{name: "anonymous section with a type of digits", in: "@1[0]", want: true},
+		{name: "anonymous section with an underscore", in: "@my_rule[0]", want: true},
 
 		// Invalid: empty and whitespace
 		{name: "empty", in: "", want: false},
 		{name: "single space", in: " ", want: false},
-		{name: "only whitespace", in: " \t\n", want: false},
-		{name: "inner space", in: "a b", want: false},
-		{name: "leading space", in: " lan", want: false},
-		{name: "trailing space", in: "lan ", want: false},
-		{name: "trailing newline", in: "lan\n", want: false},
+		{name: "inner space", in: "la n", want: false},
+		{name: "space around", in: " lan ", want: false},
 
-		// Invalid: special characters
-		{name: "dash", in: "a-b", want: false},
-		{name: "dot", in: "a.b", want: false},
-		{name: "at sign", in: "a@b", want: false},
-		{name: "brackets", in: "a[0]", want: false},
-		{name: "single special char", in: "-", want: false},
+		// Invalid: named sections
+		{name: "dash", in: "la-n", want: false},
+		{name: "dot", in: "la.n", want: false},
+		{name: "newline", in: "la\nn", want: false},
+		{name: "null character", in: "la\x00n", want: false},
+		{name: "quote", in: "la'n", want: false},
+		{name: "equals sign", in: "a=b", want: false},
+		{name: "non-ascii", in: "lán", want: false},
+		{name: "non-ascii digit", in: "١", want: false},
+		{name: "at sign in the middle", in: "la@n", want: false},
 
-		// Invalid: non-ascii
-		{name: "non-ascii letter", in: "über", want: false},
-		{name: "cjk", in: "世界", want: false},
-		{name: "emoji", in: "lan😀", want: false},
+		// Invalid: anonymous sections
+		{name: "only an at sign", in: "@", want: false},
+		{name: "no brackets", in: "@rule", want: false},
+		{name: "only an opening bracket", in: "@rule[", want: false},
+		{name: "only a closing bracket", in: "@rule]", want: false},
+		{name: "only brackets", in: "@[]", want: false},
+		{name: "no closing bracket", in: "@rule[0", want: false},
+		{name: "no opening bracket", in: "@rule0]", want: false},
+		{name: "empty index", in: "@rule[]", want: false},
+		{name: "index is not a number", in: "@rule[x]", want: false},
+		{name: "index with a space", in: "@rule[ 1]", want: false},
+		{name: "index with a space after", in: "@rule[1 ]", want: false},
+		{name: "index with a fraction", in: "@rule[1.5]", want: false},
+		{name: "index in hex", in: "@rule[0x1]", want: false},
+		{name: "index with an underscore", in: "@rule[1_0]", want: false},
+		{name: "index too big for a number", in: "@rule[99999999999999999999]", want: false},
+		{name: "index with a non-ascii digit", in: "@rule[١]", want: false},
+		{name: "text after the brackets", in: "@rule[0]x", want: false},
+		{name: "brackets twice", in: "@rule[0][1]", want: false},
+		{name: "closing bracket twice", in: "@rule[0]]", want: false},
+		{name: "opening bracket twice", in: "@rule[[0]", want: false},
+		{name: "two at signs", in: "@@rule[0]", want: false},
+		{name: "dash in the type", in: "@ru-le[0]", want: false},
+		{name: "space in the type", in: "@ru le[0]", want: false},
+		{name: "non-ascii in the type", in: "@rulé[0]", want: false},
+		{name: "bracket in the type", in: "@ru]le[0]", want: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, IsAlphanumeric(tt.in))
+			require.Equal(t, tt.want, IsValidSection(tt.in))
 		})
 	}
 }
@@ -121,7 +205,7 @@ func noPanic[T any](t *testing.T, f func() T) (out T) {
 	return f()
 }
 
-func Test_IsValidKeys_Unit(t *testing.T) {
+func Test_IsValidPath_Unit(t *testing.T) {
 	tests := []struct {
 		name string
 		in   []string
@@ -221,7 +305,7 @@ func Test_IsValidKeys_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := noPanic(t, func() bool { return IsValidKeys(tt.in) })
+			got := noPanic(t, func() bool { return IsValidPath(tt.in) })
 
 			require.Equal(t, tt.want, got)
 		})
@@ -230,7 +314,7 @@ func Test_IsValidKeys_Unit(t *testing.T) {
 	t.Run("does not change what it is given", func(t *testing.T) {
 		in := []string{"network", "@rule[0]", "name"}
 
-		require.True(t, IsValidKeys(in))
+		require.True(t, IsValidPath(in))
 		require.Equal(t, []string{"network", "@rule[0]", "name"}, in)
 	})
 
@@ -238,7 +322,7 @@ func Test_IsValidKeys_Unit(t *testing.T) {
 		in := []string{"network", "@rule[0]", "name"}
 
 		for range 3 {
-			require.True(t, IsValidKeys(in))
+			require.True(t, IsValidPath(in))
 		}
 	})
 }
@@ -246,7 +330,7 @@ func Test_IsValidKeys_Unit(t *testing.T) {
 // A word is what the config and the option have to be, and what a section has to
 // be when it is named. Anything the function accepts is checked against a regular
 // expression, over every string that can be built from a small alphabet.
-func Test_IsValidKeys_Differential_Unit(t *testing.T) {
+func Test_IsValidPath_Differential_Unit(t *testing.T) {
 	word := regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 	section := regexp.MustCompile(`^([A-Za-z0-9_]+|@[A-Za-z0-9_]*\[[+-]?[0-9]+\])$`)
 
@@ -278,7 +362,7 @@ func Test_IsValidKeys_Differential_Unit(t *testing.T) {
 
 	t.Run("section", func(t *testing.T) {
 		for _, s := range inputs {
-			got := noPanic(t, func() bool { return IsValidKeys([]string{"network", s}) })
+			got := noPanic(t, func() bool { return IsValidPath([]string{"network", s}) })
 
 			require.Equal(t, section.MatchString(s), got, "section %q", s)
 		}
@@ -286,7 +370,7 @@ func Test_IsValidKeys_Differential_Unit(t *testing.T) {
 
 	t.Run("config", func(t *testing.T) {
 		for _, s := range inputs {
-			got := noPanic(t, func() bool { return IsValidKeys([]string{s}) })
+			got := noPanic(t, func() bool { return IsValidPath([]string{s}) })
 
 			require.Equal(t, word.MatchString(s), got, "config %q", s)
 		}
@@ -294,7 +378,7 @@ func Test_IsValidKeys_Differential_Unit(t *testing.T) {
 
 	t.Run("option", func(t *testing.T) {
 		for _, s := range inputs {
-			got := noPanic(t, func() bool { return IsValidKeys([]string{"network", "lan", s}) })
+			got := noPanic(t, func() bool { return IsValidPath([]string{"network", "lan", s}) })
 
 			require.Equal(t, word.MatchString(s), got, "option %q", s)
 		}
@@ -302,7 +386,7 @@ func Test_IsValidKeys_Differential_Unit(t *testing.T) {
 
 	t.Run("config of a section", func(t *testing.T) {
 		for _, s := range inputs {
-			got := noPanic(t, func() bool { return IsValidKeys([]string{s, "lan"}) })
+			got := noPanic(t, func() bool { return IsValidPath([]string{s, "lan"}) })
 
 			require.Equal(t, word.MatchString(s), got, "config %q", s)
 		}
@@ -311,90 +395,7 @@ func Test_IsValidKeys_Differential_Unit(t *testing.T) {
 	t.Run("a long anonymous section", func(t *testing.T) {
 		long := strings.Repeat("a", 10000)
 
-		require.True(t, IsValidKeys([]string{"network", "@" + long + "[0]", long}))
-		require.False(t, IsValidKeys([]string{"network", "@" + long + "-[0]", long}))
+		require.True(t, IsValidPath([]string{"network", "@" + long + "[0]", long}))
+		require.False(t, IsValidPath([]string{"network", "@" + long + "-[0]", long}))
 	})
-}
-
-func Test_IsValidTarget_Unit(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want bool
-	}{
-		// Valid
-		{name: "service name", in: "network", want: true},
-		{name: "single char", in: "a", want: true},
-		{name: "upper case", in: "Network", want: true},
-		{name: "with digits", in: "dnsmasq2", want: true},
-		{name: "digit first", in: "6relayd", want: true},
-		{name: "digits only", in: "123", want: true},
-		{name: "underscore first", in: "_private", want: true},
-		{name: "underscore inside", in: "my_service", want: true},
-		{name: "dash inside", in: "my-service", want: true},
-		{name: "dot inside", in: "dnsmasq.main", want: true},
-		{name: "dash, dot and underscore", in: "my-service_v2.d", want: true},
-		{name: "dash last", in: "a-", want: true},
-		{name: "dot last", in: "a.", want: true},
-		{name: "two dots inside", in: "a..b", want: true},
-		{name: "dot after dash", in: "a-.b", want: true},
-
-		// Invalid: empty and whitespace
-		{name: "empty", in: "", want: false},
-		{name: "single space", in: " ", want: false},
-		{name: "only whitespace", in: " \t\n", want: false},
-		{name: "inner space", in: "my service", want: false},
-		{name: "leading space", in: " network", want: false},
-		{name: "trailing space", in: "network ", want: false},
-		{name: "trailing newline", in: "network\n", want: false},
-		{name: "inner newline", in: "a\nb", want: false},
-		{name: "tab inside", in: "a\tb", want: false},
-		{name: "null inside", in: "a\x00b", want: false},
-
-		// Invalid: first character
-		{name: "dot", in: ".", want: false},
-		{name: "two dots", in: "..", want: false},
-		{name: "hidden", in: ".hidden", want: false},
-		{name: "dash", in: "-", want: false},
-		{name: "looks like an option", in: "-network", want: false},
-		{name: "two dashes", in: "--help", want: false},
-
-		// Invalid: path
-		{name: "slash inside", in: "a/b", want: false},
-		{name: "slash first", in: "/network", want: false},
-		{name: "slash last", in: "network/", want: false},
-		{name: "whole path", in: "/etc/init.d/network", want: false},
-		{name: "parent directory", in: "../network", want: false},
-		{name: "backslash", in: `a\b`, want: false},
-
-		// Invalid: shell symbols
-		{name: "semicolon", in: "a;b", want: false},
-		{name: "single quote", in: "a'b", want: false},
-		{name: "quote and a command", in: "a'; reboot #", want: false},
-		{name: "double quote", in: `a"b`, want: false},
-		{name: "command substitution", in: "$(reboot)", want: false},
-		{name: "dollar", in: "a$b", want: false},
-		{name: "backtick", in: "`reboot`", want: false},
-		{name: "ampersand", in: "a&b", want: false},
-		{name: "pipe", in: "a|b", want: false},
-		{name: "asterisk", in: "*", want: false},
-		{name: "question mark", in: "a?", want: false},
-		{name: "redirect", in: "a>b", want: false},
-		{name: "equals", in: "a=b", want: false},
-		{name: "colon", in: "a:b", want: false},
-		{name: "at sign", in: "a@b", want: false},
-		{name: "brackets", in: "a[0]", want: false},
-
-		// Invalid: non-ascii
-		{name: "latin non-ascii", in: "réseau", want: false},
-		{name: "cyrillic", in: "сеть", want: false},
-		{name: "cjk", in: "世界", want: false},
-		{name: "emoji", in: "net😀", want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, IsValidTarget(tt.in))
-		})
-	}
 }

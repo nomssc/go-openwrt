@@ -6,66 +6,66 @@ import (
 	"strings"
 )
 
-func toPoly(lines string) Poly {
-	trimmed := strings.TrimSpace(lines)
+func toPoly(s string) (Poly, bool) {
+	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
-		return Poly{}
+		return Poly{}, false
 	}
 
 	splitted := strings.Split(trimmed, "\n")
-	n := len(splitted)
 
-	var (
-		config   string
-		sections []Section
-		names    = make(map[string]struct{})
-	)
+	var service string
+	var sections []Section
 
-	for i := 0; i < n; i++ {
-		keys, stype := toEntry(splitted[i])
-		if len(keys) != 2 || !validation.IsValidKeys(keys) || !validation.IsAlphanumeric(stype) {
-			return Poly{}
+	names := make(map[string]struct{})
+
+	for i := 0; i < len(splitted); i++ {
+		ttkeys, tt := toEntry(splitted[i])
+		if len(ttkeys) != 2 || !validation.IsValidPath(ttkeys) || !validation.IsValidType(tt) {
+			return Poly{}, false
 		}
 
-		service := keys[0]
-		component := keys[1]
+		ttkey0 := ttkeys[0]
+		ttkey1 := ttkeys[1]
 
-		if config != "" && service != config {
-			return Poly{}
+		if service != "" && ttkey0 != service {
+			return Poly{}, false
 		}
 
-		config = service
+		service = ttkey0
 
 		var options []Option
 
-		for j := i + 1; j < n; j++ {
-			keys, values := toEntry(splitted[j])
-			if !validation.IsValidKeys(keys) {
-				return Poly{}
+		for j := i + 1; j < len(splitted); j++ {
+			okeys, values := toEntry(splitted[j])
+			if !validation.IsValidPath(okeys) {
+				return Poly{}, false
 			}
 
-			if len(keys) != 3 {
+			if len(okeys) != 3 {
 				i = j - 1
 
 				break
 			}
 
-			if keys[0] != config || keys[1] != component {
-				return Poly{}
+			okey0 := okeys[0]
+			okey1 := okeys[1]
+			okey2 := okeys[2]
+
+			if okey0 != service || okey1 != ttkey1 {
+				return Poly{}, false
 			}
 
-			var (
-				collector bytes.Buffer
-				closed    bool
-			)
+			var buf bytes.Buffer
+			var closed bool
 
 			if strings.HasPrefix(values, "'") {
-				for k := j; k < n; k++ {
+				for k := j; k < len(splitted); k++ {
 					if values == "" {
 						values = strings.TrimSpace(splitted[k])
 					}
 
-					collector.WriteString(values)
+					buf.WriteString(values)
 
 					if strings.HasSuffix(values, "'") {
 						j = k
@@ -74,27 +74,27 @@ func toPoly(lines string) Poly {
 						break
 					}
 
-					collector.WriteString(" ")
+					buf.WriteString(" ")
 					values = ""
 				}
 			}
 
 			if !closed {
-				return Poly{}
+				return Poly{}, false
 			}
 
-			data := toData(collector.String())
+			data := toData(buf.String())
 			if len(data) == 0 {
-				return Poly{}
+				return Poly{}, false
 			}
 
-			option := Option{name: keys[2], values: data}
+			option := Option{name: okey2, values: data}
 
 			replaced := false
 
-			for p := range options {
-				if options[p].name == option.name {
-					options[p] = option
+			for i, _ := range options {
+				if options[i].name == option.name {
+					options[i] = option
 					replaced = true
 
 					break
@@ -112,76 +112,74 @@ func toPoly(lines string) Poly {
 			continue
 		}
 
-		if _, ok := names[component]; ok {
-			return Poly{}
+		if _, ok := names[ttkey1]; ok {
+			return Poly{}, false
 		}
 
-		names[component] = struct{}{}
+		names[ttkey1] = struct{}{}
 
-		sections = append(sections, Section{name: component, stype: stype, options: options})
+		sections = append(sections, Section{name: ttkey1, tt: tt, options: options})
 	}
 
 	if len(sections) == 0 {
-		return Poly{}
+		return Poly{}, false
 	}
 
-	poly := Poly{sections: sections, ctypes: make(map[string][]string)}
+	poly := Poly{sections: sections, types: make(map[string][]string)}
 
 	for _, section := range sections {
-		poly.ctypes[section.stype] = append(poly.ctypes[section.stype], section.name)
+		poly.types[section.tt] = append(poly.types[section.tt], section.name)
 	}
 
-	return poly
+	return poly, true
 }
 
-func toType(lines string) string {
-	stype := strings.TrimSpace(lines)
-	if stype == "" {
-		return ""
+func toType(s string) (string, bool) {
+	tt := strings.TrimSpace(s)
+	if tt == "" {
+		return "", false
 	}
 
-	splitted := strings.Split(stype, "\n")
-	n := len(splitted)
-	if n != 1 {
-		return ""
+	splitted := strings.Split(tt, "\n")
+	if len(splitted) != 1 {
+		return "", false
 	}
 
-	if !validation.IsAlphanumeric(stype) {
-		return ""
+	if !validation.IsValidType(tt) {
+		return "", false
 	}
 
-	return stype
+	return tt, true
 }
 
-func toValues(lines string) []string {
-	trimmed := strings.TrimSpace(lines)
+func toValue(s string) ([]string, bool) {
+	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
-		return nil
+		return nil, false
 	}
 
 	splitted := strings.Split(trimmed, "\n")
-	n := len(splitted)
 
-	var collector bytes.Buffer
+	var buf bytes.Buffer
 
-	for i := 0; i < n; i++ {
-		collector.WriteString(strings.TrimSpace(splitted[i]))
+	for i := 0; i < len(splitted); i++ {
+		buf.WriteString(strings.TrimSpace(splitted[i]))
 
-		if i < n-1 {
-			collector.WriteString(" ")
+		if i < len(splitted)-1 {
+			buf.WriteString(" ")
 		}
 	}
 
-	data := toData(collector.String())
+	data := toData(buf.String())
 	if len(data) == 0 {
-		return nil
+		return nil, false
 	}
 
-	return data
+	return data, true
 }
 
-func toEntry(line string) ([]string, string) {
-	trimmed := strings.TrimSpace(line)
+func toEntry(s string) ([]string, string) {
+	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
 		return nil, ""
 	}
@@ -193,31 +191,29 @@ func toEntry(line string) ([]string, string) {
 	}
 
 	keys := strings.Split(splitted[0], ".")
-	n := len(keys)
-	if n == 0 || n > 3 {
+	if len(keys) == 0 || len(keys) > 3 {
 		return nil, ""
 	}
 
-	values := splitted[1]
-	if strings.TrimSpace(values) == "" {
+	value := splitted[1]
+	if strings.TrimSpace(value) == "" {
 		return nil, ""
 	}
 
-	return keys, values
+	return keys, value
 }
 
-func toData(values string) []string {
-	trimmed := strings.TrimSpace(values)
+func toData(s string) []string {
+	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
 		return nil
 	}
 
 	splitted := strings.Split(trimmed, "' '")
-	n := len(splitted)
 
 	var data []string
 
-	for k := 0; k < n; k++ {
+	for k := 0; k < len(splitted); k++ {
 		value := splitted[k]
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -226,7 +222,7 @@ func toData(values string) []string {
 		if k == 0 {
 			value = strings.TrimPrefix(value, "'")
 		}
-		if k == n-1 {
+		if k == len(splitted)-1 {
 			value = strings.TrimSuffix(value, "'")
 		}
 
@@ -245,12 +241,12 @@ func toData(values string) []string {
 	return data
 }
 
-func sanitize(value string) string {
-	if strings.TrimSpace(value) == "" {
+func sanitize(s string) string {
+	if strings.TrimSpace(s) == "" {
 		return ""
 	}
 
-	sanitized := strings.ReplaceAll(value, `'\''`, `'`)
+	sanitized := strings.ReplaceAll(s, `'\''`, `'`)
 
 	return sanitized
 }

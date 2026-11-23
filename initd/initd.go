@@ -22,7 +22,7 @@ var (
 )
 
 type Processor interface {
-	ProcessContext(ctx context.Context, query utility.Query) (string, error)
+	QueryContext(ctx context.Context, service, command string) error
 }
 
 type Connector interface {
@@ -56,22 +56,42 @@ func (i *InitD) CloseContext(ctx context.Context) error {
 }
 
 func (i *InitD) StartContext(ctx context.Context) error {
+	if strings.TrimSpace(i.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+
 	return i.process(ctx, "start")
 }
 
 func (i *InitD) StopContext(ctx context.Context) error {
+	if strings.TrimSpace(i.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+
 	return i.process(ctx, "stop")
 }
 
 func (i *InitD) RestartContext(ctx context.Context) error {
+	if strings.TrimSpace(i.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+
 	return i.process(ctx, "restart")
 }
 
 func (i *InitD) EnableContext(ctx context.Context) error {
+	if strings.TrimSpace(i.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+
 	return i.process(ctx, "enable")
 }
 
 func (i *InitD) DisableContext(ctx context.Context) error {
+	if strings.TrimSpace(i.target) == "" {
+		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
+	}
+
 	return i.process(ctx, "disable")
 }
 
@@ -80,12 +100,11 @@ func (i *InitD) process(ctx context.Context, command string) error {
 		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
 	}
 
-	query := utility.Query{
-		Target:  i.target,
-		Command: command,
+	if strings.TrimSpace(command) == "" {
+		return fmt.Errorf("%w, unusable command", ErrInvalidInput)
 	}
 
-	_, err := i.utility.ProcessContext(ctx, query)
+	err := i.utility.QueryContext(ctx, i.target, command)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
 	}

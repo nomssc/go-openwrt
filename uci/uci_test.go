@@ -13,22 +13,79 @@ import (
 
 type ctxKey struct{}
 
-type processCall struct {
-	ctx   context.Context
-	query utility.Query
+func copyPath(path []string) []string {
+	return append([]string(nil), path...)
+}
+
+type manageCall struct {
+	ctx     context.Context
+	command string
+	path    []string
+}
+
+type createCall struct {
+	ctx  context.Context
+	path string
+	tt   string
+}
+
+type deleteCall struct {
+	ctx  context.Context
+	path []string
+}
+
+type changeCall struct {
+	ctx     context.Context
+	command string
+	path    []string
+	value   string
+}
+
+type viewCall struct {
+	ctx     context.Context
+	command string
+	path    []string
+	delimit bool
 }
 
 // MockProcessor records every call and answers with the configured result.
 type mockProcessor struct {
-	out   string
-	err   error
-	calls []processCall
+	out string
+	err error
+
+	manageCalls []manageCall
+	createCalls []createCall
+	deleteCalls []deleteCall
+	changeCalls []changeCall
+	viewCalls   []viewCall
 }
 
-func (m *mockProcessor) ProcessContext(ctx context.Context, q utility.Query) (string, error) {
-	q.Keys = append([]string(nil), q.Keys...)
+func (m *mockProcessor) ManageContext(ctx context.Context, command string, path []string) error {
+	m.manageCalls = append(m.manageCalls, manageCall{ctx: ctx, command: command, path: copyPath(path)})
 
-	m.calls = append(m.calls, processCall{ctx: ctx, query: q})
+	return m.err
+}
+
+func (m *mockProcessor) CreateContext(ctx context.Context, path string, tt string) (string, error) {
+	m.createCalls = append(m.createCalls, createCall{ctx: ctx, path: path, tt: tt})
+
+	return m.out, m.err
+}
+
+func (m *mockProcessor) DeleteContext(ctx context.Context, path []string) error {
+	m.deleteCalls = append(m.deleteCalls, deleteCall{ctx: ctx, path: copyPath(path)})
+
+	return m.err
+}
+
+func (m *mockProcessor) ChangeContext(ctx context.Context, command string, path []string, value string) error {
+	m.changeCalls = append(m.changeCalls, changeCall{ctx: ctx, command: command, path: copyPath(path), value: value})
+
+	return m.err
+}
+
+func (m *mockProcessor) ViewContext(ctx context.Context, command string, path []string, delimit bool) (string, error) {
+	m.viewCalls = append(m.viewCalls, viewCall{ctx: ctx, command: command, path: copyPath(path), delimit: delimit})
 
 	return m.out, m.err
 }
@@ -111,24 +168,22 @@ type pathCase struct {
 	target string
 	path   []string
 
-	wantQuery utility.Query
-	wantErrs  []error
-	wantSub   string
+	wantPath []string
+	wantErrs []error
+	wantSub  string
 }
 
 // PathCases is shared by Commit and Revert, because they differ only in the
 // command that is sent.
-func pathCases(command string) []pathCase {
-	q := func(keys ...string) utility.Query { return utility.Query{Command: command, Keys: keys} }
-
+func pathCases() []pathCase {
 	return []pathCase{
 		// Valid
-		{name: "no path", target: "network", path: nil, wantQuery: q("network")},
-		{name: "empty path", target: "network", path: []string{}, wantQuery: q("network")},
-		{name: "section", target: "network", path: []string{"lan"}, wantQuery: q("network", "lan")},
-		{name: "section and option", target: "network", path: []string{"lan", "proto"}, wantQuery: q("network", "lan", "proto")},
-		{name: "another target", target: "firewall", path: []string{"@rule[0]"}, wantQuery: q("firewall", "@rule[0]")},
-		{name: "path is not checked here", target: "network", path: []string{"", "a b"}, wantQuery: q("network", "", "a b")},
+		{name: "no path", target: "network", path: nil, wantPath: []string{"network"}},
+		{name: "empty path", target: "network", path: []string{}, wantPath: []string{"network"}},
+		{name: "section", target: "network", path: []string{"lan"}, wantPath: []string{"network", "lan"}},
+		{name: "section and option", target: "network", path: []string{"lan", "proto"}, wantPath: []string{"network", "lan", "proto"}},
+		{name: "another target", target: "firewall", path: []string{"@rule[0]"}, wantPath: []string{"firewall", "@rule[0]"}},
+		{name: "path is not checked here", target: "network", path: []string{"", "a b"}, wantPath: []string{"network", "", "a b"}},
 
 		// Invalid: path
 		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
@@ -136,7 +191,7 @@ func pathCases(command string) []pathCase {
 	}
 }
 
-func requireWrite(t *testing.T, tt pathCase, call func(*UCI, context.Context, ...string) error) {
+func requireManage(t *testing.T, command string, tt pathCase, call func(*UCI, context.Context, ...string) error) {
 	t.Helper()
 
 	m := &mockProcessor{out: "ignored output"}
@@ -148,9 +203,10 @@ func requireWrite(t *testing.T, tt pathCase, call func(*UCI, context.Context, ..
 
 	if len(tt.wantErrs) == 0 {
 		require.NoError(t, err)
-		require.Len(t, m.calls, 1)
-		require.Equal(t, tt.wantQuery, m.calls[0].query)
-		require.Same(t, ctx, m.calls[0].ctx)
+		require.Len(t, m.manageCalls, 1)
+		require.Equal(t, command, m.manageCalls[0].command)
+		require.Equal(t, tt.wantPath, m.manageCalls[0].path)
+		require.Same(t, ctx, m.manageCalls[0].ctx)
 
 		return
 	}
@@ -162,10 +218,10 @@ func requireWrite(t *testing.T, tt pathCase, call func(*UCI, context.Context, ..
 		require.Contains(t, err.Error(), tt.wantSub)
 	}
 
-	require.Empty(t, m.calls)
+	require.Empty(t, m.manageCalls)
 }
 
-func requireWriteTargetsAndFailures(t *testing.T, command string, call func(*UCI, context.Context, ...string) error) {
+func requireManageTargetsAndFailures(t *testing.T, command string, call func(*UCI, context.Context, ...string) error) {
 	t.Helper()
 
 	t.Run("blank target", func(t *testing.T) {
@@ -178,7 +234,7 @@ func requireWriteTargetsAndFailures(t *testing.T, command string, call func(*UCI
 			require.ErrorIs(t, err, ErrInvalidInput, "target %q", target)
 			require.Contains(t, err.Error(), "unusable target")
 			requireOnly(t, err, ErrInvalidInput)
-			require.Empty(t, m.calls)
+			require.Empty(t, m.manageCalls)
 		}
 	})
 
@@ -201,8 +257,8 @@ func requireWriteTargetsAndFailures(t *testing.T, command string, call func(*UCI
 		require.Error(t, err)
 		requireOnly(t, err, ErrProcessingFailure)
 		require.ErrorIs(t, err, errProcessor)
-		require.Len(t, m.calls, 1)
-		require.Equal(t, command, m.calls[0].query.Command)
+		require.Len(t, m.manageCalls, 1)
+		require.Equal(t, command, m.manageCalls[0].command)
 	})
 
 	t.Run("errors of the utility are kept", func(t *testing.T) {
@@ -225,29 +281,29 @@ func requireWriteTargetsAndFailures(t *testing.T, command string, call func(*UCI
 
 		require.NoError(t, call(u, context.Background(), path...))
 		require.Equal(t, []string{"lan"}, path)
-		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"network", "lan"}, m.manageCalls[0].path)
 		require.Equal(t, []string{"lan", ""}, path[:2], "the spare room of the caller must stay untouched")
 	})
 }
 
 func Test_UCI_CommitContext_Unit(t *testing.T) {
-	for _, tt := range pathCases("commit") {
+	for _, tt := range pathCases() {
 		t.Run(tt.name, func(t *testing.T) {
-			requireWrite(t, tt, (*UCI).CommitContext)
+			requireManage(t, "commit", tt, (*UCI).CommitContext)
 		})
 	}
 
-	requireWriteTargetsAndFailures(t, "commit", (*UCI).CommitContext)
+	requireManageTargetsAndFailures(t, "commit", (*UCI).CommitContext)
 }
 
 func Test_UCI_RevertContext_Unit(t *testing.T) {
-	for _, tt := range pathCases("revert") {
+	for _, tt := range pathCases() {
 		t.Run(tt.name, func(t *testing.T) {
-			requireWrite(t, tt, (*UCI).RevertContext)
+			requireManage(t, "revert", tt, (*UCI).RevertContext)
 		})
 	}
 
-	requireWriteTargetsAndFailures(t, "revert", (*UCI).RevertContext)
+	requireManageTargetsAndFailures(t, "revert", (*UCI).RevertContext)
 }
 
 func Test_UCI_AddContext_Unit(t *testing.T) {
@@ -255,7 +311,7 @@ func Test_UCI_AddContext_Unit(t *testing.T) {
 		name string
 
 		target string
-		stype  string
+		tt     string
 		out    string
 
 		want     string
@@ -264,26 +320,26 @@ func Test_UCI_AddContext_Unit(t *testing.T) {
 		noCall   bool
 	}{
 		// Valid
-		{name: "section name", target: "network", stype: "interface", out: "cfg01e63b\n", want: "cfg01e63b"},
-		{name: "section name without a new line", target: "network", stype: "interface", out: "cfg01e63b", want: "cfg01e63b"},
-		{name: "section name with spaces around", target: "network", stype: "interface", out: "  cfg01e63b  \n\n", want: "cfg01e63b"},
-		{name: "quoted section name", target: "network", stype: "interface", out: "'cfg01e63b'\n", want: "cfg01e63b"},
-		{name: "another type", target: "firewall", stype: "rule", out: "cfg0292bd\n", want: "cfg0292bd"},
-		{name: "type is not checked here", target: "network", stype: "a b", out: "cfg01e63b", want: "cfg01e63b"},
+		{name: "section name", target: "network", tt: "interface", out: "cfg01e63b\n", want: "cfg01e63b"},
+		{name: "section name without a new line", target: "network", tt: "interface", out: "cfg01e63b", want: "cfg01e63b"},
+		{name: "section name with spaces around", target: "network", tt: "interface", out: "  cfg01e63b  \n\n", want: "cfg01e63b"},
+		{name: "quoted section name", target: "network", tt: "interface", out: "'cfg01e63b'\n", want: "cfg01e63b"},
+		{name: "another type", target: "firewall", tt: "rule", out: "cfg0292bd\n", want: "cfg0292bd"},
+		{name: "type is not checked here", target: "network", tt: "a b", out: "cfg01e63b", want: "cfg01e63b"},
 
 		// Invalid: target
-		{name: "empty target", target: "", stype: "interface", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
-		{name: "whitespace target", target: " \t\n", stype: "interface", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "empty target", target: "", tt: "interface", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "whitespace target", target: " \t\n", tt: "interface", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
 
 		// Invalid: type
-		{name: "empty type", target: "network", stype: "", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type", noCall: true},
-		{name: "whitespace type", target: "network", stype: " \t\n", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type", noCall: true},
-		{name: "target is checked before the type", target: "", stype: "", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
+		{name: "empty type", target: "network", tt: "", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type", noCall: true},
+		{name: "whitespace type", target: "network", tt: " \t\n", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type", noCall: true},
+		{name: "target is checked before the type", target: "", tt: "", out: "cfg01e63b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
 
 		// Invalid: result
-		{name: "no output", target: "network", stype: "interface", out: "", wantErrs: []error{ErrEmptyResult}, wantSub: "no section name"},
-		{name: "whitespace output", target: "network", stype: "interface", out: " \n\t\n", wantErrs: []error{ErrEmptyResult}, wantSub: "no section name"},
-		{name: "empty quotes", target: "network", stype: "interface", out: "''\n", wantErrs: []error{ErrEmptyResult}, wantSub: "no section name"},
+		{name: "no output", target: "network", tt: "interface", out: "", wantErrs: []error{ErrEmptyResult}, wantSub: "no name received"},
+		{name: "whitespace output", target: "network", tt: "interface", out: " \n\t\n", wantErrs: []error{ErrEmptyResult}, wantSub: "no name received"},
+		{name: "empty quotes", target: "network", tt: "interface", out: "''\n", wantErrs: []error{ErrEmptyResult}, wantSub: "no name received"},
 	}
 
 	for _, tt := range tests {
@@ -297,7 +353,7 @@ func Test_UCI_AddContext_Unit(t *testing.T) {
 			err := noPanic(t, func() error {
 				var err error
 
-				got, err = u.AddContext(ctx, tt.stype)
+				got, err = u.AddContext(ctx, tt.tt)
 
 				return err
 			})
@@ -305,9 +361,10 @@ func Test_UCI_AddContext_Unit(t *testing.T) {
 			if len(tt.wantErrs) == 0 {
 				require.NoError(t, err)
 				require.Equal(t, tt.want, got)
-				require.Len(t, m.calls, 1)
-				require.Equal(t, utility.Query{Command: "add", Keys: []string{tt.target}, Value: tt.stype}, m.calls[0].query)
-				require.Same(t, ctx, m.calls[0].ctx)
+				require.Len(t, m.createCalls, 1)
+				require.Equal(t, tt.target, m.createCalls[0].path)
+				require.Equal(t, tt.tt, m.createCalls[0].tt)
+				require.Same(t, ctx, m.createCalls[0].ctx)
 
 				return
 			}
@@ -318,9 +375,9 @@ func Test_UCI_AddContext_Unit(t *testing.T) {
 			require.Contains(t, err.Error(), tt.wantSub)
 
 			if tt.noCall {
-				require.Empty(t, m.calls)
+				require.Empty(t, m.createCalls)
 			} else {
-				require.Len(t, m.calls, 1)
+				require.Len(t, m.createCalls, 1)
 			}
 		})
 	}
@@ -347,24 +404,19 @@ type listCase struct {
 	path   []string
 	value  string
 
-	wantQuery utility.Query
-	wantErrs  []error
-	wantSub   string
+	wantErrs []error
+	wantSub  string
 }
 
-func listCases(command string) []listCase {
-	q := func(value string, keys ...string) utility.Query {
-		return utility.Query{Command: command, Keys: keys, Value: value, UseEquality: true}
-	}
-
+func listCases() []listCase {
 	return []listCase{
 		// Valid
-		{name: "usual values", target: "network", path: []string{"lan", "dns"}, value: "8.8.8.8", wantQuery: q("8.8.8.8", "network", "lan", "dns")},
-		{name: "another target", target: "firewall", path: []string{"@zone[0]", "network"}, value: "wan", wantQuery: q("wan", "firewall", "@zone[0]", "network")},
-		{name: "value with spaces", target: "network", path: []string{"lan", "dns"}, value: "a b", wantQuery: q("a b", "network", "lan", "dns")},
-		{name: "value with spaces around is kept", target: "network", path: []string{"lan", "dns"}, value: "  a  ", wantQuery: q("  a  ", "network", "lan", "dns")},
-		{name: "value with quotes", target: "network", path: []string{"lan", "dns"}, value: "it's", wantQuery: q("it's", "network", "lan", "dns")},
-		{name: "value is not checked here", target: "network", path: []string{"lan", "dns"}, value: "a'; reboot #", wantQuery: q("a'; reboot #", "network", "lan", "dns")},
+		{name: "usual values", target: "network", path: []string{"lan", "dns"}, value: "8.8.8.8"},
+		{name: "another target", target: "firewall", path: []string{"@zone[0]", "network"}, value: "wan"},
+		{name: "value with spaces", target: "network", path: []string{"lan", "dns"}, value: "a b"},
+		{name: "value with spaces around is kept", target: "network", path: []string{"lan", "dns"}, value: "  a  "},
+		{name: "value with quotes", target: "network", path: []string{"lan", "dns"}, value: "it's"},
+		{name: "value is not checked here", target: "network", path: []string{"lan", "dns"}, value: "a'; reboot #"},
 
 		// Invalid: target
 		{name: "empty target", target: "", path: []string{"lan", "dns"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
@@ -381,28 +433,32 @@ func listCases(command string) []listCase {
 		{name: "whitespace value", target: "network", path: []string{"lan", "dns"}, value: " \t\n", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
 
 		// Invalid: order of the checks
-		{name: "target is checked before the path", target: "", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
-		{name: "path is checked before the value", target: "network", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "target is checked before the value", target: "", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "value is checked before the path", target: "network", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
 	}
 }
 
-func requireList(t *testing.T, command string, call func(*UCI, context.Context, []string, string) error) {
+func requireList(t *testing.T, command string, call func(*UCI, context.Context, string, ...string) error) {
 	t.Helper()
 
-	for _, tt := range listCases(command) {
+	for _, tt := range listCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &mockProcessor{out: "ignored output"}
 			u := &UCI{utility: m, target: tt.target}
 
 			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			err := noPanic(t, func() error { return call(u, ctx, tt.path, tt.value) })
+			err := noPanic(t, func() error { return call(u, ctx, tt.value, tt.path...) })
 
 			if len(tt.wantErrs) == 0 {
+				wantPath := append([]string{tt.target}, tt.path...)
+
 				require.NoError(t, err)
-				require.Len(t, m.calls, 1)
-				require.Equal(t, tt.wantQuery, m.calls[0].query)
-				require.Same(t, ctx, m.calls[0].ctx)
+				require.Len(t, m.changeCalls, 1)
+				require.Equal(t, command, m.changeCalls[0].command)
+				require.Equal(t, wantPath, m.changeCalls[0].path)
+				require.Equal(t, tt.value, m.changeCalls[0].value)
+				require.Same(t, ctx, m.changeCalls[0].ctx)
 
 				return
 			}
@@ -410,7 +466,7 @@ func requireList(t *testing.T, command string, call func(*UCI, context.Context, 
 			require.Error(t, err)
 			requireOnly(t, err, tt.wantErrs...)
 			require.Contains(t, err.Error(), tt.wantSub)
-			require.Empty(t, m.calls)
+			require.Empty(t, m.changeCalls)
 		})
 	}
 
@@ -418,12 +474,12 @@ func requireList(t *testing.T, command string, call func(*UCI, context.Context, 
 		m := &mockProcessor{err: errProcessor}
 		u := &UCI{utility: m, target: "network"}
 
-		err := call(u, context.Background(), []string{"lan", "dns"}, "x")
+		err := call(u, context.Background(), "x", "lan", "dns")
 
 		require.Error(t, err)
 		requireOnly(t, err, ErrProcessingFailure)
 		require.ErrorIs(t, err, errProcessor)
-		require.Len(t, m.calls, 1)
+		require.Len(t, m.changeCalls, 1)
 	})
 
 	t.Run("path of the caller is not changed", func(t *testing.T) {
@@ -433,9 +489,9 @@ func requireList(t *testing.T, command string, call func(*UCI, context.Context, 
 		m := &mockProcessor{}
 		u := &UCI{utility: m, target: "network"}
 
-		require.NoError(t, call(u, context.Background(), path, "x"))
+		require.NoError(t, call(u, context.Background(), "x", path...))
 		require.Equal(t, []string{"lan", "dns", ""}, path[:3])
-		require.Equal(t, []string{"network", "lan", "dns"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"network", "lan", "dns"}, m.changeCalls[0].path)
 	})
 }
 
@@ -471,7 +527,7 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 
 		want      []Section
 		wantTypes map[string][]string
-		wantQuery utility.Query
+		wantPath  []string
 		wantErrs  []error
 		wantSub   string
 		noCall    bool
@@ -480,32 +536,32 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 		{
 			name: "whole config", target: "network", out: both,
 			want: []Section{lan, wan}, wantTypes: map[string][]string{"interface": {"lan", "wan"}},
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}},
+			wantPath: []string{"network"},
 		},
 		{
 			name: "empty path", target: "network", path: []string{}, out: both,
 			want: []Section{lan, wan}, wantTypes: map[string][]string{"interface": {"lan", "wan"}},
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}},
+			wantPath: []string{"network"},
 		},
 		{
 			name: "one section", target: "network", path: []string{"lan"}, out: testLines("network.lan=interface", "network.lan.proto='static'", "network.lan.ipaddr='192.168.1.1'"),
 			want: []Section{lan}, wantTypes: map[string][]string{"interface": {"lan"}},
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network", "lan"}},
+			wantPath: []string{"network", "lan"},
 		},
 		{
 			name: "one option", target: "network", path: []string{"lan", "proto"}, out: testLines("network.lan=interface", "network.lan.proto='static'"),
 			want: []Section{sec("lan", "interface", opt("proto", "static"))}, wantTypes: map[string][]string{"interface": {"lan"}},
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network", "lan", "proto"}},
+			wantPath: []string{"network", "lan", "proto"},
 		},
 		{
 			name: "another target", target: "firewall", out: testLines("firewall.cfg1=zone", "firewall.cfg1.name='lan'"),
 			want: []Section{fw}, wantTypes: map[string][]string{"zone": {"cfg1"}},
-			wantQuery: utility.Query{Command: "show", Keys: []string{"firewall"}},
+			wantPath: []string{"firewall"},
 		},
 		{
 			name: "output with spaces around", target: "network", out: "\n\n" + both + "\n\n",
 			want: []Section{lan, wan}, wantTypes: map[string][]string{"interface": {"lan", "wan"}},
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}},
+			wantPath: []string{"network"},
 		},
 
 		// Invalid: target and path
@@ -517,27 +573,27 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 		// Invalid: result
 		{
 			name: "no output", target: "network", out: "",
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+			wantPath: []string{"network"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
 			name: "whitespace output", target: "network", out: " \n\t\n",
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+			wantPath: []string{"network"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
 			name: "output that is not a config", target: "network", out: "something else",
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+			wantPath: []string{"network"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
 			name: "output of another config", target: "network", out: both + "\nfirewall.cfg1=zone\nfirewall.cfg1.name='lan'",
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+			wantPath: []string{"network"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
 			name: "sections without options", target: "network", out: testLines("network.lan=interface", "network.wan=interface"),
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+			wantPath: []string{"network"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 		{
 			name: "option with a value that is not closed", target: "network", out: testLines("network.lan=interface", "network.lan.proto='static"),
-			wantQuery: utility.Query{Command: "show", Keys: []string{"network"}}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
+			wantPath: []string{"network"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no entries",
 		},
 	}
 
@@ -559,25 +615,33 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 			})
 
 			if tt.noCall {
-				require.Empty(t, m.calls)
+				require.Empty(t, m.viewCalls)
 			} else {
-				require.Len(t, m.calls, 1)
-				require.Equal(t, tt.wantQuery, m.calls[0].query)
-				require.Same(t, ctx, m.calls[0].ctx)
+				require.Len(t, m.viewCalls, 1)
+				require.Equal(t, "show", m.viewCalls[0].command)
+				require.Equal(t, tt.wantPath, m.viewCalls[0].path)
+				require.False(t, m.viewCalls[0].delimit)
+				require.Same(t, ctx, m.viewCalls[0].ctx)
 			}
 
 			if len(tt.wantErrs) == 0 {
 				require.NoError(t, err)
-				require.Equal(t, tt.want, got.Section())
 
-				for stype, names := range tt.wantTypes {
+				sections, ok := got.Section()
+				require.True(t, ok)
+				require.Equal(t, tt.want, sections)
+
+				for ttpe, names := range tt.wantTypes {
+					filtered, ok := got.FilterByType(ttpe)
+					require.True(t, ok, ttpe)
+
 					var gotNames []string
 
-					for _, s := range got.FilterByType(stype) {
+					for _, s := range filtered {
 						gotNames = append(gotNames, s.Name())
 					}
 
-					require.Equal(t, names, gotNames, stype)
+					require.Equal(t, names, gotNames, ttpe)
 				}
 
 				return
@@ -613,15 +677,11 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Equal(t, []string{"lan", ""}, path[:2])
-		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"network", "lan"}, m.viewCalls[0].path)
 	})
 }
 
 func Test_UCI_GetContext_Unit(t *testing.T) {
-	get := func(keys ...string) utility.Query {
-		return utility.Query{Command: "get", Keys: keys, UseDelimeter: true}
-	}
-
 	tests := []struct {
 		name string
 
@@ -629,28 +689,28 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 		path   []string
 		out    string
 
-		want      []string
-		wantQuery utility.Query
-		wantErrs  []error
-		wantSub   string
-		noCall    bool
+		want     []string
+		wantPath []string
+		wantErrs []error
+		wantSub  string
+		noCall   bool
 	}{
 		// Valid: type
-		{name: "type", target: "network", path: []string{"lan"}, out: "interface\n", want: []string{"interface"}, wantQuery: get("network", "lan")},
-		{name: "type without a new line", target: "network", path: []string{"lan"}, out: "interface", want: []string{"interface"}, wantQuery: get("network", "lan")},
-		{name: "type with spaces around", target: "network", path: []string{"lan"}, out: "  interface \n\n", want: []string{"interface"}, wantQuery: get("network", "lan")},
-		{name: "type with an underscore", target: "network", path: []string{"lan"}, out: "wifi_iface\n", want: []string{"wifi_iface"}, wantQuery: get("network", "lan")},
+		{name: "type", target: "network", path: []string{"lan"}, out: "interface\n", want: []string{"interface"}, wantPath: []string{"network", "lan"}},
+		{name: "type without a new line", target: "network", path: []string{"lan"}, out: "interface", want: []string{"interface"}, wantPath: []string{"network", "lan"}},
+		{name: "type with spaces around", target: "network", path: []string{"lan"}, out: "  interface \n\n", want: []string{"interface"}, wantPath: []string{"network", "lan"}},
+		{name: "type with an underscore", target: "network", path: []string{"lan"}, out: "wifi_iface\n", want: []string{"wifi_iface"}, wantPath: []string{"network", "lan"}},
 
 		// Valid: values
-		{name: "value", target: "network", path: []string{"lan", "proto"}, out: "static\n", want: []string{"static"}, wantQuery: get("network", "lan", "proto")},
-		{name: "value that is a number", target: "network", path: []string{"lan", "mtu"}, out: "1500\n", want: []string{"1500"}, wantQuery: get("network", "lan", "mtu")},
-		{name: "value with dots", target: "network", path: []string{"lan", "ipaddr"}, out: "192.168.1.1\n", want: []string{"192.168.1.1"}, wantQuery: get("network", "lan", "ipaddr")},
-		{name: "value with spaces inside", target: "network", path: []string{"lan", "name"}, out: "my lan\n", want: []string{"my lan"}, wantQuery: get("network", "lan", "name")},
-		{name: "list", target: "network", path: []string{"lan", "dns"}, out: "8.8.8.8' '8.8.4.4\n", want: []string{"8.8.8.8", "8.8.4.4"}, wantQuery: get("network", "lan", "dns")},
-		{name: "list of three", target: "network", path: []string{"lan", "dns"}, out: "a' 'b' 'c\n", want: []string{"a", "b", "c"}, wantQuery: get("network", "lan", "dns")},
-		{name: "list with quotes around", target: "network", path: []string{"lan", "dns"}, out: "'a' 'b'\n", want: []string{"a", "b"}, wantQuery: get("network", "lan", "dns")},
-		{name: "value with an escaped quote", target: "network", path: []string{"lan", "name"}, out: `it'\''s` + "\n", want: []string{"it's"}, wantQuery: get("network", "lan", "name")},
-		{name: "another target", target: "firewall", path: []string{"@zone[0]", "name"}, out: "lan\n", want: []string{"lan"}, wantQuery: get("firewall", "@zone[0]", "name")},
+		{name: "value", target: "network", path: []string{"lan", "proto"}, out: "static\n", want: []string{"static"}, wantPath: []string{"network", "lan", "proto"}},
+		{name: "value that is a number", target: "network", path: []string{"lan", "mtu"}, out: "1500\n", want: []string{"1500"}, wantPath: []string{"network", "lan", "mtu"}},
+		{name: "value with dots", target: "network", path: []string{"lan", "ipaddr"}, out: "192.168.1.1\n", want: []string{"192.168.1.1"}, wantPath: []string{"network", "lan", "ipaddr"}},
+		{name: "value with spaces inside", target: "network", path: []string{"lan", "name"}, out: "my lan\n", want: []string{"my lan"}, wantPath: []string{"network", "lan", "name"}},
+		{name: "list", target: "network", path: []string{"lan", "dns"}, out: "8.8.8.8' '8.8.4.4\n", want: []string{"8.8.8.8", "8.8.4.4"}, wantPath: []string{"network", "lan", "dns"}},
+		{name: "list of three", target: "network", path: []string{"lan", "dns"}, out: "a' 'b' 'c\n", want: []string{"a", "b", "c"}, wantPath: []string{"network", "lan", "dns"}},
+		{name: "list with quotes around", target: "network", path: []string{"lan", "dns"}, out: "'a' 'b'\n", want: []string{"a", "b"}, wantPath: []string{"network", "lan", "dns"}},
+		{name: "value with an escaped quote", target: "network", path: []string{"lan", "name"}, out: `it'\''s` + "\n", want: []string{"it's"}, wantPath: []string{"network", "lan", "name"}},
+		{name: "another target", target: "firewall", path: []string{"@zone[0]", "name"}, out: "lan\n", want: []string{"lan"}, wantPath: []string{"firewall", "@zone[0]", "name"}},
 
 		// Invalid: target and path
 		{name: "empty target", target: "", path: []string{"lan"}, out: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
@@ -661,17 +721,17 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 		{name: "target is checked before the path", target: "", path: nil, out: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target", noCall: true},
 
 		// Invalid: type
-		{name: "no type", target: "network", path: []string{"lan"}, out: "", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
-		{name: "whitespace type", target: "network", path: []string{"lan"}, out: " \n\t\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
-		{name: "two lines for a type", target: "network", path: []string{"lan"}, out: "interface\nother\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
-		{name: "type with a space", target: "network", path: []string{"lan"}, out: "inter face\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
-		{name: "type with a dash", target: "network", path: []string{"lan"}, out: "inter-face\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
-		{name: "quoted type", target: "network", path: []string{"lan"}, out: "'interface'\n", wantQuery: get("network", "lan"), wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "no type", target: "network", path: []string{"lan"}, out: "", wantPath: []string{"network", "lan"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "whitespace type", target: "network", path: []string{"lan"}, out: " \n\t\n", wantPath: []string{"network", "lan"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "two lines for a type", target: "network", path: []string{"lan"}, out: "interface\nother\n", wantPath: []string{"network", "lan"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "type with a space", target: "network", path: []string{"lan"}, out: "inter face\n", wantPath: []string{"network", "lan"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "type with a dash", target: "network", path: []string{"lan"}, out: "inter-face\n", wantPath: []string{"network", "lan"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
+		{name: "quoted type", target: "network", path: []string{"lan"}, out: "'interface'\n", wantPath: []string{"network", "lan"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no type"},
 
 		// Invalid: values
-		{name: "no values", target: "network", path: []string{"lan", "proto"}, out: "", wantQuery: get("network", "lan", "proto"), wantErrs: []error{ErrEmptyResult}, wantSub: "no values"},
-		{name: "whitespace values", target: "network", path: []string{"lan", "proto"}, out: " \n\t\n", wantQuery: get("network", "lan", "proto"), wantErrs: []error{ErrEmptyResult}, wantSub: "no values"},
-		{name: "empty quotes", target: "network", path: []string{"lan", "proto"}, out: "''\n", wantQuery: get("network", "lan", "proto"), wantErrs: []error{ErrEmptyResult}, wantSub: "no values"},
+		{name: "no value", target: "network", path: []string{"lan", "proto"}, out: "", wantPath: []string{"network", "lan", "proto"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no value"},
+		{name: "whitespace value", target: "network", path: []string{"lan", "proto"}, out: " \n\t\n", wantPath: []string{"network", "lan", "proto"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no value"},
+		{name: "empty quotes", target: "network", path: []string{"lan", "proto"}, out: "''\n", wantPath: []string{"network", "lan", "proto"}, wantErrs: []error{ErrEmptyResult}, wantSub: "no value"},
 	}
 
 	for _, tt := range tests {
@@ -686,17 +746,19 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 			err := noPanic(t, func() error {
 				var err error
 
-				got, err = u.GetContext(ctx, tt.path)
+				got, err = u.GetContext(ctx, tt.path...)
 
 				return err
 			})
 
 			if tt.noCall {
-				require.Empty(t, m.calls)
+				require.Empty(t, m.viewCalls)
 			} else {
-				require.Len(t, m.calls, 1)
-				require.Equal(t, tt.wantQuery, m.calls[0].query)
-				require.Same(t, ctx, m.calls[0].ctx)
+				require.Len(t, m.viewCalls, 1)
+				require.Equal(t, "show", m.viewCalls[0].command)
+				require.Equal(t, tt.wantPath, m.viewCalls[0].path)
+				require.False(t, m.viewCalls[0].delimit)
+				require.Same(t, ctx, m.viewCalls[0].ctx)
 			}
 
 			if len(tt.wantErrs) == 0 {
@@ -717,7 +779,7 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 		m := &mockProcessor{out: "interface", err: errProcessor}
 		u := &UCI{utility: m, target: "network"}
 
-		got, err := u.GetContext(context.Background(), []string{"lan"})
+		got, err := u.GetContext(context.Background(), "lan")
 
 		require.Error(t, err)
 		require.Nil(t, got)
@@ -732,19 +794,15 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 		m := &mockProcessor{out: "interface"}
 		u := &UCI{utility: m, target: "network"}
 
-		_, err := u.GetContext(context.Background(), path)
+		_, err := u.GetContext(context.Background(), path...)
 
 		require.NoError(t, err)
 		require.Equal(t, []string{"lan", ""}, path[:2])
-		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"network", "lan"}, m.viewCalls[0].path)
 	})
 }
 
 func Test_UCI_SetContext_Unit(t *testing.T) {
-	set := func(value string, keys ...string) utility.Query {
-		return utility.Query{Command: "set", Keys: keys, Value: value, UseEquality: true}
-	}
-
 	tests := []struct {
 		name string
 
@@ -752,20 +810,18 @@ func Test_UCI_SetContext_Unit(t *testing.T) {
 		path   []string
 		value  string
 
-		wantQuery utility.Query
-		wantErrs  []error
-		wantSub   string
+		wantPath []string
+		wantErrs []error
+		wantSub  string
 	}{
 		// Valid
-		{name: "type of a section", target: "network", path: []string{"lan"}, value: "interface", wantQuery: set("interface", "network", "lan")},
-		{name: "option", target: "network", path: []string{"lan", "proto"}, value: "static", wantQuery: set("static", "network", "lan", "proto")},
-		{name: "another target", target: "firewall", path: []string{"@rule[0]", "name"}, value: "Allow", wantQuery: set("Allow", "firewall", "@rule[0]", "name")},
-		{name: "value with spaces", target: "network", path: []string{"lan", "name"}, value: "my lan", wantQuery: set("my lan", "network", "lan", "name")},
-		{name: "value with spaces around is kept", target: "network", path: []string{"lan", "name"}, value: "  a  ", wantQuery: set("  a  ", "network", "lan", "name")},
-		{name: "value with quotes", target: "network", path: []string{"lan", "name"}, value: "it's", wantQuery: set("it's", "network", "lan", "name")},
-		{name: "value is not checked here", target: "network", path: []string{"lan", "name"}, value: "a'; reboot #", wantQuery: set("a'; reboot #", "network", "lan", "name")},
-		{name: "empty value is not checked here", target: "network", path: []string{"lan", "name"}, value: "", wantQuery: set("", "network", "lan", "name")},
-		{name: "whitespace value is not checked here", target: "network", path: []string{"lan", "name"}, value: " ", wantQuery: set(" ", "network", "lan", "name")},
+		{name: "type of a section", target: "network", path: []string{"lan"}, value: "interface", wantPath: []string{"network", "lan"}},
+		{name: "option", target: "network", path: []string{"lan", "proto"}, value: "static", wantPath: []string{"network", "lan", "proto"}},
+		{name: "another target", target: "firewall", path: []string{"@rule[0]", "name"}, value: "Allow", wantPath: []string{"firewall", "@rule[0]", "name"}},
+		{name: "value with spaces", target: "network", path: []string{"lan", "name"}, value: "my lan", wantPath: []string{"network", "lan", "name"}},
+		{name: "value with spaces around is kept", target: "network", path: []string{"lan", "name"}, value: "  a  ", wantPath: []string{"network", "lan", "name"}},
+		{name: "value with quotes", target: "network", path: []string{"lan", "name"}, value: "it's", wantPath: []string{"network", "lan", "name"}},
+		{name: "value is not checked here", target: "network", path: []string{"lan", "name"}, value: "a'; reboot #", wantPath: []string{"network", "lan", "name"}},
 
 		// Invalid: target and path
 		{name: "empty target", target: "", path: []string{"lan"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
@@ -773,7 +829,14 @@ func Test_UCI_SetContext_Unit(t *testing.T) {
 		{name: "nil path", target: "network", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
 		{name: "empty path", target: "network", path: []string{}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
 		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
-		{name: "target is checked before the path", target: "", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+
+		// Invalid: value
+		{name: "empty value", target: "network", path: []string{"lan"}, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
+		{name: "whitespace value", target: "network", path: []string{"lan"}, value: " \t\n", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
+
+		// Invalid: order of the checks
+		{name: "target is checked before the value", target: "", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "value is checked before the path", target: "network", path: nil, value: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable value"},
 	}
 
 	for _, tt := range tests {
@@ -783,13 +846,15 @@ func Test_UCI_SetContext_Unit(t *testing.T) {
 
 			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			err := noPanic(t, func() error { return u.SetContext(ctx, tt.path, tt.value) })
+			err := noPanic(t, func() error { return u.SetContext(ctx, tt.value, tt.path...) })
 
 			if len(tt.wantErrs) == 0 {
 				require.NoError(t, err)
-				require.Len(t, m.calls, 1)
-				require.Equal(t, tt.wantQuery, m.calls[0].query)
-				require.Same(t, ctx, m.calls[0].ctx)
+				require.Len(t, m.changeCalls, 1)
+				require.Equal(t, "set", m.changeCalls[0].command)
+				require.Equal(t, tt.wantPath, m.changeCalls[0].path)
+				require.Equal(t, tt.value, m.changeCalls[0].value)
+				require.Same(t, ctx, m.changeCalls[0].ctx)
 
 				return
 			}
@@ -797,7 +862,7 @@ func Test_UCI_SetContext_Unit(t *testing.T) {
 			require.Error(t, err)
 			requireOnly(t, err, tt.wantErrs...)
 			require.Contains(t, err.Error(), tt.wantSub)
-			require.Empty(t, m.calls)
+			require.Empty(t, m.changeCalls)
 		})
 	}
 
@@ -805,12 +870,12 @@ func Test_UCI_SetContext_Unit(t *testing.T) {
 		m := &mockProcessor{err: errProcessor}
 		u := &UCI{utility: m, target: "network"}
 
-		err := u.SetContext(context.Background(), []string{"lan", "proto"}, "static")
+		err := u.SetContext(context.Background(), "static", "lan", "proto")
 
 		require.Error(t, err)
 		requireOnly(t, err, ErrProcessingFailure)
 		require.ErrorIs(t, err, errProcessor)
-		require.Len(t, m.calls, 1)
+		require.Len(t, m.changeCalls, 1)
 	})
 
 	t.Run("path of the caller is not changed", func(t *testing.T) {
@@ -820,36 +885,34 @@ func Test_UCI_SetContext_Unit(t *testing.T) {
 		m := &mockProcessor{}
 		u := &UCI{utility: m, target: "network"}
 
-		require.NoError(t, u.SetContext(context.Background(), path, "interface"))
+		require.NoError(t, u.SetContext(context.Background(), "interface", path...))
 		require.Equal(t, []string{"lan", ""}, path[:2])
-		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"network", "lan"}, m.changeCalls[0].path)
 	})
 }
 
 func Test_UCI_DeleteContext_Unit(t *testing.T) {
-	del := func(keys ...string) utility.Query { return utility.Query{Command: "delete", Keys: keys} }
-
 	tests := []struct {
 		name string
 
 		target string
 		path   []string
 
-		wantQuery utility.Query
-		wantErrs  []error
-		wantSub   string
+		wantPath []string
+		wantErrs []error
+		wantSub  string
 	}{
 		// Valid
-		{name: "section", target: "network", path: []string{"lan"}, wantQuery: del("network", "lan")},
-		{name: "option", target: "network", path: []string{"lan", "proto"}, wantQuery: del("network", "lan", "proto")},
-		{name: "another target", target: "firewall", path: []string{"@rule[-1]"}, wantQuery: del("firewall", "@rule[-1]")},
-		{name: "path is not checked here", target: "network", path: []string{"", "a b"}, wantQuery: del("network", "", "a b")},
+		{name: "no path", target: "network", path: nil, wantPath: []string{"network"}},
+		{name: "empty path", target: "network", path: []string{}, wantPath: []string{"network"}},
+		{name: "section", target: "network", path: []string{"lan"}, wantPath: []string{"network", "lan"}},
+		{name: "option", target: "network", path: []string{"lan", "proto"}, wantPath: []string{"network", "lan", "proto"}},
+		{name: "another target", target: "firewall", path: []string{"@rule[-1]"}, wantPath: []string{"firewall", "@rule[-1]"}},
+		{name: "path is not checked here", target: "network", path: []string{"", "a b"}, wantPath: []string{"network", "", "a b"}},
 
 		// Invalid: target and path
 		{name: "empty target", target: "", path: []string{"lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
 		{name: "whitespace target", target: " ", path: []string{"lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
-		{name: "nil path", target: "network", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
-		{name: "empty path", target: "network", path: []string{}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
 		{name: "three parts", target: "network", path: []string{"a", "b", "c"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
 		{name: "target is checked before the path", target: "", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
 	}
@@ -861,13 +924,13 @@ func Test_UCI_DeleteContext_Unit(t *testing.T) {
 
 			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			err := noPanic(t, func() error { return u.DeleteContext(ctx, tt.path) })
+			err := noPanic(t, func() error { return u.DeleteContext(ctx, tt.path...) })
 
 			if len(tt.wantErrs) == 0 {
 				require.NoError(t, err)
-				require.Len(t, m.calls, 1)
-				require.Equal(t, tt.wantQuery, m.calls[0].query)
-				require.Same(t, ctx, m.calls[0].ctx)
+				require.Len(t, m.deleteCalls, 1)
+				require.Equal(t, tt.wantPath, m.deleteCalls[0].path)
+				require.Same(t, ctx, m.deleteCalls[0].ctx)
 
 				return
 			}
@@ -875,7 +938,7 @@ func Test_UCI_DeleteContext_Unit(t *testing.T) {
 			require.Error(t, err)
 			requireOnly(t, err, tt.wantErrs...)
 			require.Contains(t, err.Error(), tt.wantSub)
-			require.Empty(t, m.calls)
+			require.Empty(t, m.deleteCalls)
 		})
 	}
 
@@ -883,12 +946,12 @@ func Test_UCI_DeleteContext_Unit(t *testing.T) {
 		m := &mockProcessor{err: errProcessor}
 		u := &UCI{utility: m, target: "network"}
 
-		err := u.DeleteContext(context.Background(), []string{"lan"})
+		err := u.DeleteContext(context.Background(), "lan")
 
 		require.Error(t, err)
 		requireOnly(t, err, ErrProcessingFailure)
 		require.ErrorIs(t, err, errProcessor)
-		require.Len(t, m.calls, 1)
+		require.Len(t, m.deleteCalls, 1)
 	})
 
 	t.Run("path of the caller is not changed", func(t *testing.T) {
@@ -898,9 +961,9 @@ func Test_UCI_DeleteContext_Unit(t *testing.T) {
 		m := &mockProcessor{}
 		u := &UCI{utility: m, target: "network"}
 
-		require.NoError(t, u.DeleteContext(context.Background(), path))
+		require.NoError(t, u.DeleteContext(context.Background(), path...))
 		require.Equal(t, []string{"lan", ""}, path[:2])
-		require.Equal(t, []string{"network", "lan"}, m.calls[0].query.Keys)
+		require.Equal(t, []string{"network", "lan"}, m.deleteCalls[0].path)
 	})
 }
 

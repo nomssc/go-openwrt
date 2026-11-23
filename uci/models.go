@@ -14,31 +14,13 @@ func (o Option) Name() string {
 	return o.name
 }
 
-func (o Option) Value(position ...int) []string {
-	n := len(o.values)
-	if n == 0 {
-		return nil
-	}
-
-	switch len(position) {
-	case 0:
-		return slices.Clone(o.values)
-	case 1:
-		i := position[0]
-
-		if i < 0 || n <= i {
-			return nil
-		}
-
-		return []string{o.values[i]}
-	default:
-		return nil
-	}
+func (o Option) Value() []string {
+	return slices.Clone(o.values)
 }
 
 type Section struct {
 	name    string
-	stype   string
+	tt      string
 	options []Option
 }
 
@@ -47,30 +29,23 @@ func (s Section) Name() string {
 }
 
 func (s Section) Type() string {
-	return s.stype
+	return s.tt
 }
 
-func (s Section) Option(name ...string) []Option {
-	n := len(s.options)
-	if n == 0 {
-		return nil
-	}
-
+func (s Section) Option(name ...string) ([]Option, bool) {
 	switch len(name) {
 	case 0:
-		return slices.Clone(s.options)
+		return slices.Clone(s.options), true
 	case 1:
-		n := name[0]
-
-		if strings.TrimSpace(n) == "" {
-			return nil
+		if strings.TrimSpace(name[0]) == "" {
+			return nil, false
 		}
 
 		var option Option
 		var found bool
 
 		for _, o := range s.options {
-			if o.name == n {
+			if o.name == name[0] {
 				option = o
 				found = true
 
@@ -79,41 +54,34 @@ func (s Section) Option(name ...string) []Option {
 		}
 
 		if !found {
-			return nil
+			return nil, false
 		}
 
-		return []Option{option}
+		return []Option{option}, true
 	default:
-		return nil
+		return nil, false
 	}
 }
 
 type Poly struct {
 	sections []Section
-	ctypes   map[string][]string
+	types    map[string][]string
 }
 
-func (p Poly) Section(name ...string) []Section {
-	n := len(p.sections)
-	if n == 0 {
-		return nil
-	}
-
+func (p Poly) Section(name ...string) ([]Section, bool) {
 	switch len(name) {
 	case 0:
-		return slices.Clone(p.sections)
+		return slices.Clone(p.sections), true
 	case 1:
-		n := name[0]
-
-		if strings.TrimSpace(n) == "" {
-			return nil
+		if strings.TrimSpace(name[0]) == "" {
+			return nil, false
 		}
 
 		var section Section
 		var found bool
 
 		for _, s := range p.sections {
-			if s.name == n {
+			if s.name == name[0] {
 				section = s
 				found = true
 
@@ -122,23 +90,23 @@ func (p Poly) Section(name ...string) []Section {
 		}
 
 		if !found {
-			return nil
+			return nil, false
 		}
 
-		return []Section{section}
+		return []Section{section}, true
 	default:
-		return nil
+		return nil, false
 	}
 }
 
-func (p Poly) FilterByType(name string) []Section {
+func (p Poly) FilterByType(name string) ([]Section, bool) {
 	if strings.TrimSpace(name) == "" {
-		return nil
+		return nil, false
 	}
 
-	filtered, ok := p.ctypes[name]
+	filtered, ok := p.types[name]
 	if !ok {
-		return nil
+		return nil, false
 	}
 
 	var sections []Section
@@ -152,8 +120,8 @@ func (p Poly) FilterByType(name string) []Section {
 	}
 
 	if len(sections) == 0 {
-		return nil
+		return nil, false
 	}
 
-	return sections
+	return sections, true
 }

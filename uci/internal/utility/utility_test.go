@@ -51,10 +51,6 @@ type mockConnector struct {
 	prepareCalls [][]string
 }
 
-func (m *mockConnector) Close() error {
-	return nil
-}
-
 func (m *mockConnector) Route() []string {
 	m.routeCalls++
 
@@ -128,7 +124,7 @@ func requireOnly(t *testing.T, err error, want ...error) {
 
 // Safely turns a panic into an error, so that one broken case does not stop
 // the rest of the table.
-func safely(f func() (string, error)) (out string, err error) {
+func safely[T any](f func() (T, error)) (out T, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panicked: %v", p)
@@ -148,7 +144,7 @@ func Test_New_Unit(t *testing.T) {
 		// Valid
 		{name: "usual values", connection: c},
 
-		// New only stores what it is given: ProcessContext refuses what is not usable
+		// New only stores what it is given: the methods refuse what is not usable
 		{name: "nil connection is not checked", connection: nil},
 	}
 
@@ -166,14 +162,20 @@ func Test_New_Unit(t *testing.T) {
 	}
 }
 
-type processCase struct {
+// execCase holds what a method has to hand to the executor, or the error that
+// it has to answer with instead. Every assertion is about the whole command,
+// because the split between the command and its arguments matters too.
+type execCase struct {
 	name string
 
-	query Query
+	command string
+	path    []string
+	value   string
+	delimit bool
 
-	route       []string // The mock answers with ssh and host when it is not set.
-	noRoute     bool
-	delimiter   string // The mock answers with D when it is not set.
+	route       []string // The mock answers with ssh and host when it is nil.
+	routeEmpty  bool     // The mock answers with no credentials at all.
+	delimiter   string   // The mock answers with D when it is not set.
 	noDelimiter bool
 
 	clearEmpty   bool
@@ -182,259 +184,310 @@ type processCase struct {
 	runOut string
 	runErr error
 
-	wantCommand   string   // The first part of the route when it is not set.
-	wantArguments []string // Everything after the command.
-	wantOut       string
-	wantErrs      []error
-	wantSub       string
-	wantRunCalls  int
+	wantExec     []string // The command followed by its arguments.
+	wantOut      string
+	wantErrs     []error
+	wantSub      string
+	wantRunCalls int
 }
 
-func processCases() []processCase {
-	var (
-		errUnknown = errors.New("something else")
+// requireExec runs one case and checks both the answer and what reached the
+// executor.
+func requireExec(t *testing.T, tt execCase, call func(*Utility, context.Context) (string, error)) {
+	t.Helper()
 
-		unknownCheck = errors.New("uci: Something odd")
-	)
+	c := &mockConnector{
+		route:        tt.route,
+		delimiter:    tt.delimiter,
+		clearEmpty:   tt.clearEmpty,
+		prepareEmpty: tt.prepareEmpty,
+	}
 
-	return []processCase{
-		// Valid: keys
-		{
-			name: "config", query: Query{Command: "show", Keys: []string{"network"}},
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantRunCalls: 1,
-		},
-		{
-			name: "config and section", query: Query{Command: "get", Keys: []string{"network", "lan"}},
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan"}, wantRunCalls: 1,
-		},
-		{
-			name: "config, section and option", query: Query{Command: "delete", Keys: []string{"network", "lan", "proto"}},
-			wantArguments: []string{"host", "P:uci", "P:delete", "P:network.lan.proto"}, wantRunCalls: 1,
-		},
-		{
-			name: "anonymous section", query: Query{Command: "get", Keys: []string{"firewall", "@rule[0]", "name"}},
-			wantArguments: []string{"host", "P:uci", "P:get", "P:firewall.@rule[0].name"}, wantRunCalls: 1,
-		},
-		{
-			name: "command is not checked against a list", query: Query{Command: "reboot", Keys: []string{"network"}},
-			wantArguments: []string{"host", "P:uci", "P:reboot", "P:network"}, wantRunCalls: 1,
-		},
+	if c.route == nil && !tt.routeEmpty {
+		c.route = []string{"ssh", "host"}
+	}
+	if tt.routeEmpty {
+		c.route = []string{}
+	}
+	if c.delimiter == "" && !tt.noDelimiter {
+		c.delimiter = "D"
+	}
 
-		// Valid: value
-		{
-			name: "type with a config", query: Query{Command: "add", Keys: []string{"network"}, Value: "interface"},
-			wantArguments: []string{"host", "P:uci", "P:add", "P:network", "P:C(interface)"}, wantRunCalls: 1,
-		},
-		{
-			name: "type with a section", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan"}, Value: "interface"},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan=C(interface)"}, wantRunCalls: 1,
-		},
-		{
-			name: "value with an option", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "proto"}, Value: "static"},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan.proto=C(static)"}, wantRunCalls: 1,
-		},
-		{
-			name: "any text is a value of an option", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "it's a  value; $(reboot)"},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan.name=C(it's a  value; $(reboot))"}, wantRunCalls: 1,
-		},
-		{
-			name: "value of an option with a newline", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "a\nb"},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan.name=C(a\nb)"}, wantRunCalls: 1,
-		},
-		{
-			name: "non-ascii value of an option", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "żółw"},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan.name=C(żółw)"}, wantRunCalls: 1,
-		},
-		{
-			name: "value of an option with spaces around", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "  a  "},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan.name=C(  a  )"}, wantRunCalls: 1,
-		},
+	e := &mockExecutor{out: tt.runOut, err: tt.runErr}
+	u := &Utility{binary: "uci", connection: c, execution: e}
 
-		// Valid: value as a separate argument
-		{
-			name: "any text after three keys", query: Query{Command: "set", Keys: []string{"network", "lan", "name"}, Value: "it's a  value; $(reboot)"},
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan.name", "P:C(it's a  value; $(reboot))"}, wantRunCalls: 1,
-		},
-		{
-			name: "delimiter and a value after the keys", query: Query{Command: "get", Keys: []string{"network", "lan", "dns"}, Value: "x", UseDelimeter: true},
-			wantArguments: []string{"host", "P:uci", "P:-d", "P:D", "P:get", "P:network.lan.dns", "P:C(x)"}, wantRunCalls: 1,
-		},
-		{
-			name: "equality without a value changes nothing", query: Query{Command: "show", Keys: []string{"network", "lan"}, UseEquality: true},
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network.lan"}, wantRunCalls: 1,
-		},
+	ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-		// Valid: delimiter
-		{
-			name: "delimiter", query: Query{Command: "get", Keys: []string{"network", "lan", "dns"}, UseDelimeter: true},
-			wantArguments: []string{"host", "P:uci", "P:-d", "P:D", "P:get", "P:network.lan.dns"}, wantRunCalls: 1,
-		},
-		{
-			name: "delimiter is left out when it is not asked for", query: Query{Command: "get", Keys: []string{"network", "lan", "dns"}},
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan.dns"}, wantRunCalls: 1,
-		},
-		{
-			name: "delimiter is not asked for from the connection when it is not used", query: Query{Command: "get", Keys: []string{"network"}}, noDelimiter: true,
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network"}, wantRunCalls: 1,
-		},
-		{
-			name: "delimiter and a value", query: Query{Command: "get", Keys: []string{"network", "lan", "dns"}, Value: "x", UseDelimeter: true, UseEquality: true},
-			wantArguments: []string{"host", "P:uci", "P:-d", "P:D", "P:get", "P:network.lan.dns=C(x)"}, wantRunCalls: 1,
-		},
+	got, err := safely(func() (string, error) { return call(u, ctx) })
 
-		// Valid: route
-		{
-			name: "route of one part", query: Query{Command: "show", Keys: []string{"network"}}, route: []string{"ssh"},
-			wantArguments: []string{"P:uci", "P:show", "P:network"}, wantRunCalls: 1,
-		},
+	if len(tt.wantErrs) == 0 {
+		require.NoError(t, err)
+		require.Equal(t, tt.wantOut, got)
+	} else {
+		require.Error(t, err)
+		require.Equal(t, "", got)
 
-		{
-			name: "empty route runs the binary itself", query: Query{Command: "show", Keys: []string{"network"}}, route: []string{},
-			wantCommand: "P:uci", wantArguments: []string{"P:show", "P:network"}, wantRunCalls: 1,
-		},
+		requireOnly(t, err, tt.wantErrs...)
 
-		// Valid: output
-		{
-			name: "output is returned as it is", query: Query{Command: "get", Keys: []string{"network", "lan"}}, runOut: "  interface\n\n",
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan"}, wantOut: "  interface\n\n", wantRunCalls: 1,
-		},
-		{
-			name: "no output", query: Query{Command: "commit", Keys: []string{"network"}}, runOut: "",
-			wantArguments: []string{"host", "P:uci", "P:commit", "P:network"}, wantOut: "", wantRunCalls: 1,
-		},
+		for _, want := range tt.wantErrs {
+			require.ErrorIs(t, err, want)
+		}
 
-		// Invalid: command
-		{name: "empty command", query: Query{Command: "", Keys: []string{"network"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
-		{name: "single space command", query: Query{Command: " ", Keys: []string{"network"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
-		{name: "whitespace command", query: Query{Command: " \t\n", Keys: []string{"network"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		if tt.wantSub != "" {
+			require.Contains(t, err.Error(), tt.wantSub)
+		}
+	}
 
-		// Invalid: keys
-		{name: "nil keys", query: Query{Command: "show", Keys: nil}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "empty keys", query: Query{Command: "show", Keys: []string{}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "four keys", query: Query{Command: "show", Keys: []string{"a", "b", "c", "d"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "empty config", query: Query{Command: "show", Keys: []string{""}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "empty section", query: Query{Command: "show", Keys: []string{"network", ""}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "empty option", query: Query{Command: "show", Keys: []string{"network", "lan", ""}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "dash in a key", query: Query{Command: "show", Keys: []string{"net-work"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "space in a key", query: Query{Command: "show", Keys: []string{"network", "la n"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "quote in a key", query: Query{Command: "show", Keys: []string{"network'; reboot #"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "dot in a key", query: Query{Command: "show", Keys: []string{"network.lan"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
-		{name: "broken anonymous section", query: Query{Command: "show", Keys: []string{"firewall", "@rule[x]"}}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable keys"},
+	require.Len(t, e.calls, tt.wantRunCalls)
 
-		// Invalid: value that has to be a type
-		{name: "type with a space, one key", query: Query{Command: "add", Keys: []string{"network"}, Value: "a b"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "type with a space, two keys", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan"}, Value: "a b"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "type with spaces around", query: Query{Command: "add", Keys: []string{"network"}, Value: " interface "}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "type with a dash", query: Query{Command: "add", Keys: []string{"network"}, Value: "a-b"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "type with a quote", query: Query{Command: "add", Keys: []string{"network"}, Value: "a'b"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "type with a command", query: Query{Command: "add", Keys: []string{"network"}, Value: "x; reboot"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "non-ascii type", query: Query{Command: "add", Keys: []string{"network"}, Value: "żółw"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-		{name: "type with a newline", query: Query{Command: "add", Keys: []string{"network"}, Value: "a\nb"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
+	if tt.wantRunCalls == 1 {
+		first := e.calls[0]
 
-		{name: "equality does not skip the check of a type", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan"}, Value: "a b"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable ctype"},
-
-		// Invalid: query
-		{name: "blank value with equality", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: " "}, wantErrs: []error{ErrWrongQuery}},
-		{name: "no route", query: Query{Command: "show", Keys: []string{"network"}}, noRoute: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing"},
-		{name: "empty route and a lost remote", query: Query{Command: "show", Keys: []string{"network"}}, route: []string{}, prepareEmpty: true, wantErrs: []error{ErrWrongQuery}},
-		{name: "no delimiter to use", query: Query{Command: "get", Keys: []string{"network", "lan"}, UseDelimeter: true}, noDelimiter: true, wantErrs: []error{ErrWrongQuery}},
-		{name: "blank value, one key", query: Query{Command: "add", Keys: []string{"network"}, Value: "  "}, wantErrs: []error{ErrWrongQuery}},
-		{name: "blank value, three keys", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: " \t\n"}, wantErrs: []error{ErrWrongQuery}},
-		{name: "value that cannot be cleared", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "x"}, clearEmpty: true, wantErrs: []error{ErrWrongQuery}},
-		{name: "remote that is lost", query: Query{Command: "show", Keys: []string{"network"}}, route: []string{"ssh"}, prepareEmpty: true, wantErrs: []error{ErrWrongQuery}},
-
-		// Invalid: execution, errors of the execution
-		{
-			name: "execution refuses the input", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        fmt.Errorf("%w, unusable command", execution.ErrInvalidInput),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{execution.ErrInvalidInput}, wantRunCalls: 1,
-		},
-		{
-			name: "connection is impossible", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantRunCalls: 1,
-		},
-		{
-			name: "connection is impossible wins over the text of uci", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        fmt.Errorf("%w: uci: Entry not found", execution.ErrConnectionImpossible),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{execution.ErrConnectionImpossible}, wantRunCalls: 1,
-		},
-
-		// Invalid: execution, errors of uci
-		{
-			name: "entry not found", query: Query{Command: "get", Keys: []string{"network", "lan"}},
-			runErr:        errors.New("uci: Entry not found"),
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan"}, wantErrs: []error{ErrNotExistingRecord}, wantRunCalls: 1,
-		},
-		{
-			name: "entry not found with more text", query: Query{Command: "get", Keys: []string{"network", "lan"}},
-			runErr:        errors.New("some prefix uci: Entry not found some suffix"),
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan"}, wantErrs: []error{ErrNotExistingRecord}, wantRunCalls: 1,
-		},
-		{
-			name: "i/o error", query: Query{Command: "commit", Keys: []string{"network"}},
-			runErr:        errors.New("uci: I/O error"),
-			wantArguments: []string{"host", "P:uci", "P:commit", "P:network"}, wantErrs: []error{ErrRejectedOperation}, wantRunCalls: 1,
-		},
-		{
-			name: "parse error", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        errors.New("uci: Parse error (invalid command) at line 3"),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{ErrMalformedFile}, wantRunCalls: 1,
-		},
-		{
-			name: "duplicate entry", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan"}, Value: "interface"},
-			runErr:        errors.New("uci: Duplicate entry"),
-			wantArguments: []string{"host", "P:uci", "P:set", "P:network.lan=C(interface)"}, wantErrs: []error{ErrDuplicateRecord}, wantRunCalls: 1,
-		},
-		{
-			name: "output is dropped when uci fails", query: Query{Command: "get", Keys: []string{"network", "lan"}},
-			runOut: "partial", runErr: errors.New("uci: Entry not found"),
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan"}, wantErrs: []error{ErrNotExistingRecord}, wantRunCalls: 1,
-		},
-
-		// Invalid: execution, anything else
-		{
-			name: "unknown error", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        errUnknown,
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{ErrExecutionFailure, errUnknown}, wantSub: "something else", wantRunCalls: 1,
-		},
-		{
-			name: "unknown error of uci", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        unknownCheck,
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{ErrExecutionFailure, unknownCheck}, wantRunCalls: 1,
-		},
-		{
-			name: "text of uci in a different case", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        errors.New("uci: entry not found"),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
-		},
-		{
-			name: "text of uci without the prefix", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        errors.New("Entry not found"),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
-		},
-		{
-			name: "error without a message", query: Query{Command: "show", Keys: []string{"network"}},
-			runErr:        errors.New(""),
-			wantArguments: []string{"host", "P:uci", "P:show", "P:network"}, wantErrs: []error{ErrExecutionFailure}, wantRunCalls: 1,
-		},
-		{
-			name: "output is dropped when the execution fails", query: Query{Command: "get", Keys: []string{"network", "lan"}},
-			runOut: "partial", runErr: errUnknown,
-			wantArguments: []string{"host", "P:uci", "P:get", "P:network.lan"}, wantErrs: []error{ErrExecutionFailure, errUnknown}, wantRunCalls: 1,
-		},
+		require.Equal(t, tt.wantExec, append([]string{first.command}, first.arguments...))
+		require.Same(t, ctx, first.ctx)
 	}
 }
 
-func Test_Utility_ProcessContext_Unit(t *testing.T) {
-	for _, tt := range processCases() {
+func Test_Utility_ManageContext_Unit(t *testing.T) {
+	tests := []execCase{
+		// Valid
+		{
+			name: "config", command: "commit", path: []string{"network"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "config and section", command: "commit", path: []string{"network", "lan"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network.lan"}, wantRunCalls: 1,
+		},
+		{
+			name: "config, section and option", command: "commit", path: []string{"network", "lan", "proto"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network.lan.proto"}, wantRunCalls: 1,
+		},
+		{
+			name: "anonymous section", command: "revert", path: []string{"firewall", "@rule[0]", "name"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:revert", "P:firewall.@rule[0].name"}, wantRunCalls: 1,
+		},
+		{
+			name: "command is not checked against a list", command: "reboot", path: []string{"network"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:reboot", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "route of one part", command: "commit", path: []string{"network"}, route: []string{"ssh"},
+			wantExec: []string{"ssh", "P:uci", "P:commit", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "empty route runs the binary itself", command: "commit", path: []string{"network"}, routeEmpty: true,
+			wantExec: []string{"P:uci", "P:commit", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "output is ignored", command: "commit", path: []string{"network"}, runOut: "  something\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"}, wantOut: "", wantRunCalls: 1,
+		},
+
+		// Invalid: command
+		{name: "empty command", command: "", path: []string{"network"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "single space command", command: " ", path: []string{"network"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "whitespace command", command: " \t\n", path: []string{"network"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+
+		// Invalid: path
+		{name: "nil path", command: "commit", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", command: "commit", path: []string{}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "four parts", command: "commit", path: []string{"network", "lan", "proto", "extra"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty config", command: "commit", path: []string{""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty section", command: "commit", path: []string{"network", ""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty option", command: "commit", path: []string{"network", "lan", ""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dash in the config", command: "commit", path: []string{"net-work"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "space in the section", command: "commit", path: []string{"network", "la n"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dash in the section", command: "commit", path: []string{"network", "la-n"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "quote in a key", command: "commit", path: []string{"network'; reboot #"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dot in a key", command: "commit", path: []string{"network.lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "broken anonymous section", command: "commit", path: []string{"firewall", "@rule[x]"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "command is checked before the path", command: "", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+
+		// Invalid: query
+		{
+			name: "route of one part and a lost remote", command: "commit", path: []string{"network"}, route: []string{"ssh"},
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
+		},
+		{
+			name: "empty route and a lost remote", command: "commit", path: []string{"network"}, routeEmpty: true,
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
+		},
+
+		// Invalid: execution
+		{
+			name: "execution refuses the input", command: "commit", path: []string{"network"},
+			runErr:   fmt.Errorf("%w, unusable command", execution.ErrInvalidInput),
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"},
+			wantErrs: []error{execution.ErrInvalidInput}, wantRunCalls: 1,
+		},
+		{
+			name: "connection is impossible", command: "commit", path: []string{"network"},
+			runErr:   fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"},
+			wantErrs: []error{execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantRunCalls: 1,
+		},
+		{
+			name: "entry not found", command: "commit", path: []string{"network"},
+			runErr:   errors.New("uci: Entry not found"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"},
+			wantErrs: []error{ErrNotExistingRecord}, wantRunCalls: 1,
+		},
+		{
+			name: "i/o error", command: "commit", path: []string{"network"},
+			runErr:   errors.New("uci: I/O error"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"},
+			wantErrs: []error{ErrRejectedOperation}, wantRunCalls: 1,
+		},
+		{
+			name: "unknown error", command: "commit", path: []string{"network"},
+			runErr:   errors.New("something else"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"},
+			wantErrs: []error{ErrExecutionFailure}, wantSub: "something else", wantRunCalls: 1,
+		},
+		{
+			name: "output is dropped when the execution fails", command: "commit", path: []string{"network"},
+			runOut: "partial", runErr: errors.New("uci: Entry not found"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"},
+			wantErrs: []error{ErrNotExistingRecord}, wantOut: "", wantRunCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &mockConnector{route: tt.route, delimiter: tt.delimiter, clearEmpty: tt.clearEmpty, prepareEmpty: tt.prepareEmpty}
-			if c.route == nil && !tt.noRoute {
+			requireExec(t, tt, func(u *Utility, ctx context.Context) (string, error) {
+				return "", u.ManageContext(ctx, tt.command, tt.path)
+			})
+		})
+	}
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 2, 4)
+		path[0], path[1] = "network", "lan"
+
+		c := &mockConnector{route: []string{"ssh", "host"}}
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
+
+		require.NoError(t, u.ManageContext(context.Background(), "commit", path))
+
+		require.Equal(t, []string{"network", "lan", "", ""}, path[:4])
+		require.Equal(t, [][]string{{"uci", "commit", "network.lan"}}, c.prepareCalls)
+	})
+}
+
+// createCase is separate, because CreateContext takes the type of the new
+// section as a string and not as a path.
+type createCase struct {
+	name string
+
+	path string
+	tt   string
+
+	route        []string
+	routeEmpty   bool
+	prepareEmpty bool
+
+	runOut string
+	runErr error
+
+	wantExec     []string
+	wantOut      string
+	wantErrs     []error
+	wantSub      string
+	wantRunCalls int
+}
+
+func Test_Utility_CreateContext_Unit(t *testing.T) {
+	tests := []createCase{
+		// Valid
+		{
+			name: "usual values", path: "network", tt: "interface", runOut: "cfg01e63b\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:interface"}, wantOut: "cfg01e63b\n", wantRunCalls: 1,
+		},
+		{
+			name: "another config", path: "firewall", tt: "rule", runOut: "cfg0292bd\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:firewall", "P:rule"}, wantOut: "cfg0292bd\n", wantRunCalls: 1,
+		},
+		{
+			name: "anonymous section", path: "@rule[0]", tt: "rule", runOut: "cfg0292bd\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:@rule[0]", "P:rule"}, wantOut: "cfg0292bd\n", wantRunCalls: 1,
+		},
+		{
+			name: "digits in the type", path: "network", tt: "wan_6", runOut: "cfg01e63b\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:wan_6"}, wantOut: "cfg01e63b\n", wantRunCalls: 1,
+		},
+		{
+			name: "route of one part", path: "network", tt: "interface", route: []string{"ssh"},
+			wantExec: []string{"ssh", "P:uci", "P:add", "P:network", "P:interface"}, wantRunCalls: 1,
+		},
+		{
+			name: "empty route runs the binary itself", path: "network", tt: "interface", routeEmpty: true,
+			wantExec: []string{"P:uci", "P:add", "P:network", "P:interface"}, wantRunCalls: 1,
+		},
+		{
+			name: "output is returned as it is", path: "network", tt: "interface", runOut: "  cfg01e63b\n\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:interface"}, wantOut: "  cfg01e63b\n\n", wantRunCalls: 1,
+		},
+		{
+			name: "no output is not refused here", path: "network", tt: "interface", runOut: "",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:interface"}, wantOut: "", wantRunCalls: 1,
+		},
+
+		// Invalid: path
+		{name: "empty path", path: "", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "whitespace path", path: " \t\n", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dotted path", path: "network.lan", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dash in the path", path: "net-work", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "space in the path", path: "net work", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "quoted path", path: "'network'", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "newline in the path", path: "net\nwork", tt: "interface", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "broken anonymous section", path: "@rule[x]", tt: "rule", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+
+		// Invalid: type
+		{name: "empty type", path: "network", tt: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "whitespace type", path: "network", tt: " \t\n", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "type with spaces around", path: "network", tt: " interface ", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "type with a space", path: "network", tt: "inter face", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "type with a dash", path: "network", tt: "inter-face", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "type with a quote", path: "network", tt: "a'b", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "type with a command", path: "network", tt: "x; reboot", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "non-ascii type", path: "network", tt: "żółw", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "newline in the type", path: "network", tt: "a\nb", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable type"},
+		{name: "path is checked before the type", path: "", tt: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+
+		// Invalid: query
+		{
+			name: "route of one part and a lost remote", path: "network", tt: "interface", route: []string{"ssh"},
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
+		},
+
+		// Invalid: execution
+		{
+			name: "entry not found", path: "network", tt: "interface", runOut: "partial", runErr: errors.New("uci: Entry not found"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:interface"},
+			wantErrs: []error{ErrNotExistingRecord}, wantRunCalls: 1,
+		},
+		{
+			name: "duplicate entry", path: "network", tt: "interface", runErr: errors.New("uci: Duplicate entry"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:interface"},
+			wantErrs: []error{ErrDuplicateRecord}, wantRunCalls: 1,
+		},
+		{
+			name: "unknown error", path: "network", tt: "interface", runErr: errors.New("something else"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:add", "P:network", "P:interface"},
+			wantErrs: []error{ErrExecutionFailure}, wantSub: "something else", wantRunCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &mockConnector{route: tt.route, prepareEmpty: tt.prepareEmpty}
+
+			if c.route == nil && !tt.routeEmpty {
 				c.route = []string{"ssh", "host"}
 			}
-			if c.delimiter == "" && !tt.noDelimiter {
-				c.delimiter = "D"
+			if tt.routeEmpty {
+				c.route = []string{}
 			}
 
 			e := &mockExecutor{out: tt.runOut, err: tt.runErr}
@@ -442,7 +495,7 @@ func Test_Utility_ProcessContext_Unit(t *testing.T) {
 
 			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
 
-			got, err := safely(func() (string, error) { return u.ProcessContext(ctx, tt.query) })
+			got, err := safely(func() (string, error) { return u.CreateContext(ctx, tt.path, tt.tt) })
 
 			if len(tt.wantErrs) == 0 {
 				require.NoError(t, err)
@@ -467,113 +520,462 @@ func Test_Utility_ProcessContext_Unit(t *testing.T) {
 			if tt.wantRunCalls == 1 {
 				first := e.calls[0]
 
-				wantCommand := tt.wantCommand
-				if wantCommand == "" {
-					wantCommand = c.route[0]
-				}
-
-				require.Equal(t, wantCommand, first.command)
-				require.Equal(t, tt.wantArguments, first.arguments)
+				require.Equal(t, tt.wantExec, append([]string{first.command}, first.arguments...))
 				require.Same(t, ctx, first.ctx)
 			}
 		})
 	}
 }
 
-func Test_Utility_ProcessContext_Binary_Unit(t *testing.T) {
-	tests := []struct {
-		name   string
-		binary string
-
-		wantArguments []string
-		wantErrs      []error
-	}{
+func Test_Utility_DeleteContext_Unit(t *testing.T) {
+	tests := []execCase{
 		// Valid
-		{name: "name", binary: "uci", wantArguments: []string{"host", "P:uci", "P:show", "P:network"}},
-		{name: "path", binary: "/sbin/uci", wantArguments: []string{"host", "P:/sbin/uci", "P:show", "P:network"}},
+		{
+			name: "config", path: []string{"network"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:delete", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "section", path: []string{"network", "lan"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:delete", "P:network.lan"}, wantRunCalls: 1,
+		},
+		{
+			name: "option", path: []string{"network", "lan", "proto"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:delete", "P:network.lan.proto"}, wantRunCalls: 1,
+		},
+		{
+			name: "anonymous section", path: []string{"firewall", "@rule[-1]"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:delete", "P:firewall.@rule[-1]"}, wantRunCalls: 1,
+		},
+		{
+			name: "route of one part", path: []string{"network", "lan"}, route: []string{"ssh"},
+			wantExec: []string{"ssh", "P:uci", "P:delete", "P:network.lan"}, wantRunCalls: 1,
+		},
+		{
+			name: "empty route runs the binary itself", path: []string{"network", "lan"}, routeEmpty: true,
+			wantExec: []string{"P:uci", "P:delete", "P:network.lan"}, wantRunCalls: 1,
+		},
 
-		// Invalid
-		{name: "empty", binary: "", wantErrs: []error{ErrInvalidInput}},
-		{name: "single space", binary: " ", wantErrs: []error{ErrInvalidInput}},
-		{name: "whitespace", binary: " \t\n", wantErrs: []error{ErrInvalidInput}},
+		// Invalid: path
+		{name: "nil path", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", path: []string{}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "four parts", path: []string{"network", "lan", "proto", "extra"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty config", path: []string{""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty section", path: []string{"network", ""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty option", path: []string{"network", "lan", ""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dash in the config", path: []string{"net-work"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "space in the section", path: []string{"network", "la n"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "quote in a key", path: []string{"network'; reboot #"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dot in a key", path: []string{"network.lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "broken anonymous section", path: []string{"firewall", "@rule[x]"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+
+		// Invalid: query
+		{
+			name: "route of one part and a lost remote", path: []string{"network", "lan"}, route: []string{"ssh"},
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
+		},
+
+		// Invalid: execution
+		{
+			name: "i/o error", path: []string{"network", "lan"}, runErr: errors.New("uci: I/O error"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:delete", "P:network.lan"},
+			wantErrs: []error{ErrRejectedOperation}, wantRunCalls: 1,
+		},
+		{
+			name: "unknown error", path: []string{"network", "lan"}, runErr: errors.New("something else"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:delete", "P:network.lan"},
+			wantErrs: []error{ErrExecutionFailure}, wantSub: "something else", wantRunCalls: 1,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
-			e := &mockExecutor{}
-			u := &Utility{binary: tt.binary, connection: c, execution: e}
-
-			_, err := safely(func() (string, error) {
-				return u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
+			requireExec(t, tt, func(u *Utility, ctx context.Context) (string, error) {
+				return "", u.DeleteContext(ctx, tt.path)
 			})
+		})
+	}
 
-			if len(tt.wantErrs) == 0 {
-				require.NoError(t, err)
-				require.Len(t, e.calls, 1)
-				require.Equal(t, tt.wantArguments, e.calls[0].arguments)
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 3)
+		path[0] = "network"
+
+		c := &mockConnector{route: []string{"ssh", "host"}}
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
+
+		require.NoError(t, u.DeleteContext(context.Background(), path))
+
+		require.Equal(t, []string{"network", "", ""}, path[:3])
+		require.Equal(t, [][]string{{"uci", "delete", "network"}}, c.prepareCalls)
+	})
+}
+
+func Test_Utility_ChangeContext_Unit(t *testing.T) {
+	tests := []execCase{
+		// Valid
+		{
+			name: "option", command: "set", path: []string{"network", "lan", "proto"}, value: "static",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.proto=C(static)"}, wantRunCalls: 1,
+		},
+		{
+			name: "type of a section", command: "set", path: []string{"network", "lan"}, value: "interface",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan=C(interface)"}, wantRunCalls: 1,
+		},
+		{
+			name: "add a list item", command: "add_list", path: []string{"network", "lan", "dns"}, value: "8.8.8.8",
+			wantExec: []string{"ssh", "host", "P:uci", "P:add_list", "P:network.lan.dns=C(8.8.8.8)"}, wantRunCalls: 1,
+		},
+		{
+			name: "delete a list item", command: "del_list", path: []string{"firewall", "@zone[0]", "network"}, value: "wan",
+			wantExec: []string{"ssh", "host", "P:uci", "P:del_list", "P:firewall.@zone[0].network=C(wan)"}, wantRunCalls: 1,
+		},
+		{
+			name: "any text is a value", command: "set", path: []string{"network", "lan", "name"}, value: "it's a  value; $(reboot)",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name=C(it's a  value; $(reboot))"}, wantRunCalls: 1,
+		},
+		{
+			name: "value with a newline", command: "set", path: []string{"network", "lan", "name"}, value: "a\nb",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name=C(a\nb)"}, wantRunCalls: 1,
+		},
+		{
+			name: "non-ascii value", command: "set", path: []string{"network", "lan", "name"}, value: "żółw",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name=C(żółw)"}, wantRunCalls: 1,
+		},
+		{
+			name: "value with spaces around is kept", command: "set", path: []string{"network", "lan", "name"}, value: "  a  ",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name=C(  a  )"}, wantRunCalls: 1,
+		},
+		{
+			name: "command is not checked against a list", command: "rename", path: []string{"network", "lan"}, value: "x",
+			wantExec: []string{"ssh", "host", "P:uci", "P:rename", "P:network.lan=C(x)"}, wantRunCalls: 1,
+		},
+		{
+			name: "route of one part", command: "set", path: []string{"network", "lan", "proto"}, value: "static", route: []string{"ssh"},
+			wantExec: []string{"ssh", "P:uci", "P:set", "P:network.lan.proto=C(static)"}, wantRunCalls: 1,
+		},
+		{
+			name: "empty route runs the binary itself", command: "set", path: []string{"network", "lan", "proto"}, value: "static", routeEmpty: true,
+			wantExec: []string{"P:uci", "P:set", "P:network.lan.proto=C(static)"}, wantRunCalls: 1,
+		},
+
+		// Valid: the value is not checked here
+		{
+			name: "empty value becomes an empty value", command: "set", path: []string{"network", "lan", "name"}, value: "",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name="}, wantRunCalls: 1,
+		},
+		{
+			name: "blank value becomes an empty value", command: "set", path: []string{"network", "lan", "name"}, value: " \t\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name="}, wantRunCalls: 1,
+		},
+		{
+			name: "value that cannot be cleared becomes an empty value", command: "set", path: []string{"network", "lan", "name"}, value: "x", clearEmpty: true,
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.name="}, wantRunCalls: 1,
+		},
+
+		// Invalid: command
+		{name: "empty command", command: "", path: []string{"network", "lan", "proto"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "whitespace command", command: " \t\n", path: []string{"network", "lan", "proto"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+
+		// Invalid: path
+		{name: "nil path", command: "set", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", command: "set", path: []string{}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "four parts", command: "set", path: []string{"network", "lan", "proto", "extra"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty config", command: "set", path: []string{""}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty section", command: "set", path: []string{"network", ""}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty option", command: "set", path: []string{"network", "lan", ""}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dash in the config", command: "set", path: []string{"net-work"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "space in the section", command: "set", path: []string{"network", "la n"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "quote in a key", command: "set", path: []string{"network'; reboot #"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dot in a key", command: "set", path: []string{"network.lan"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "broken anonymous section", command: "set", path: []string{"firewall", "@rule[x]"}, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "command is checked before the path", command: "", path: nil, value: "x", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+
+		// Invalid: query
+		{
+			name: "route of one part and a lost remote", command: "set", path: []string{"network", "lan", "proto"}, value: "x", route: []string{"ssh"},
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
+		},
+
+		// Invalid: execution
+		{
+			name: "parse error", command: "set", path: []string{"network", "lan", "proto"}, value: "x",
+			runErr:   errors.New("uci: Parse error (invalid command) at line 3"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.proto=C(x)"},
+			wantErrs: []error{ErrMalformedFile}, wantRunCalls: 1,
+		},
+		{
+			name: "connection is impossible", command: "set", path: []string{"network", "lan", "proto"}, value: "x",
+			runErr:   fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.proto=C(x)"},
+			wantErrs: []error{execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantRunCalls: 1,
+		},
+		{
+			name: "unknown error", command: "set", path: []string{"network", "lan", "proto"}, value: "x",
+			runErr:   errors.New("something else"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:set", "P:network.lan.proto=C(x)"},
+			wantErrs: []error{ErrExecutionFailure}, wantSub: "something else", wantRunCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireExec(t, tt, func(u *Utility, ctx context.Context) (string, error) {
+				return "", u.ChangeContext(ctx, tt.command, tt.path, tt.value)
+			})
+		})
+	}
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 2, 4)
+		path[0], path[1] = "network", "lan"
+
+		c := &mockConnector{route: []string{"ssh", "host"}}
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
+
+		require.NoError(t, u.ChangeContext(context.Background(), "set", path, "x"))
+
+		require.Equal(t, []string{"network", "lan", "", ""}, path[:4])
+		require.Equal(t, [][]string{{"uci", "set", "network.lan=C(x)"}}, c.prepareCalls)
+	})
+}
+
+func Test_Utility_ViewContext_Unit(t *testing.T) {
+	tests := []execCase{
+		// Valid
+		{
+			name: "whole config", command: "show", path: []string{"network"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "one option", command: "show", path: []string{"network", "lan", "proto"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network.lan.proto"}, wantRunCalls: 1,
+		},
+		{
+			name: "anonymous section", command: "show", path: []string{"firewall", "@rule[0]"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:firewall.@rule[0]"}, wantRunCalls: 1,
+		},
+		{
+			name: "delimiter", command: "show", path: []string{"network", "lan", "dns"}, delimit: true,
+			wantExec: []string{"ssh", "host", "P:uci", "P:-d", "P:D", "P:show", "P:network.lan.dns"}, wantRunCalls: 1,
+		},
+		{
+			name: "delimiter is left out when it is not asked for", command: "show", path: []string{"network", "lan", "dns"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network.lan.dns"}, wantRunCalls: 1,
+		},
+		{
+			name: "delimiter that is not there is left out", command: "show", path: []string{"network", "lan", "dns"}, delimit: true, noDelimiter: true,
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network.lan.dns"}, wantRunCalls: 1,
+		},
+		{
+			name: "command is not checked against a list", command: "cat", path: []string{"network"},
+			wantExec: []string{"ssh", "host", "P:uci", "P:cat", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "route of one part", command: "show", path: []string{"network"}, route: []string{"ssh"},
+			wantExec: []string{"ssh", "P:uci", "P:show", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "empty route runs the binary itself", command: "show", path: []string{"network"}, routeEmpty: true,
+			wantExec: []string{"P:uci", "P:show", "P:network"}, wantRunCalls: 1,
+		},
+		{
+			name: "output is returned as it is", command: "show", path: []string{"network"}, runOut: "  network.lan=interface\n\n",
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network"},
+			wantOut:  "  network.lan=interface\n\n", wantRunCalls: 1,
+		},
+		{
+			name: "no output is not refused here", command: "show", path: []string{"network"}, runOut: "",
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network"}, wantOut: "", wantRunCalls: 1,
+		},
+
+		// Invalid: command
+		{name: "empty command", command: "", path: []string{"network"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "whitespace command", command: " \t\n", path: []string{"network"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+
+		// Invalid: path
+		{name: "nil path", command: "show", path: nil, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty path", command: "show", path: []string{}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "four parts", command: "show", path: []string{"network", "lan", "proto", "extra"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty config", command: "show", path: []string{""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty section", command: "show", path: []string{"network", ""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "empty option", command: "show", path: []string{"network", "lan", ""}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dash in the config", command: "show", path: []string{"net-work"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "space in the section", command: "show", path: []string{"network", "la n"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "quote in a key", command: "show", path: []string{"network'; reboot #"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "dot in a key", command: "show", path: []string{"network.lan"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "broken anonymous section", command: "show", path: []string{"firewall", "@rule[x]"}, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable path"},
+		{name: "command is checked before the path", command: "", path: nil, delimit: true, wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+
+		// Invalid: query
+		{
+			name: "route of one part and a lost remote", command: "show", path: []string{"network"}, route: []string{"ssh"},
+			prepareEmpty: true, wantErrs: []error{ErrWrongQuery}, wantSub: "some parts are missing",
+		},
+
+		// Invalid: execution
+		{
+			name: "entry not found", command: "show", path: []string{"network", "lan"}, runErr: errors.New("uci: Entry not found"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network.lan"},
+			wantErrs: []error{ErrNotExistingRecord}, wantRunCalls: 1,
+		},
+		{
+			name: "output is dropped when uci fails", command: "show", path: []string{"network", "lan"}, runOut: "partial", runErr: errors.New("uci: Entry not found"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network.lan"},
+			wantErrs: []error{ErrNotExistingRecord}, wantOut: "", wantRunCalls: 1,
+		},
+		{
+			name: "unknown error", command: "show", path: []string{"network"}, runErr: errors.New("something else"),
+			wantExec: []string{"ssh", "host", "P:uci", "P:show", "P:network"},
+			wantErrs: []error{ErrExecutionFailure}, wantSub: "something else", wantRunCalls: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireExec(t, tt, func(u *Utility, ctx context.Context) (string, error) {
+				return u.ViewContext(ctx, tt.command, tt.path, tt.delimit)
+			})
+		})
+	}
+
+	t.Run("path of the caller is not changed", func(t *testing.T) {
+		path := make([]string, 1, 2)
+		path[0] = "network"
+
+		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
+
+		_, err := u.ViewContext(context.Background(), "show", path, true)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"network", ""}, path[:2])
+		require.Equal(t, [][]string{{"uci", "-d", "D", "show", "network"}}, c.prepareCalls)
+	})
+}
+
+func Test_Utility_HandleError_Unit(t *testing.T) {
+	errUnknown := errors.New("something else")
+
+	tests := []struct {
+		name string
+
+		in error
+
+		want    []error
+		wantSub string
+		wantNil bool
+	}{
+		// Valid
+		{name: "no error", in: nil, wantNil: true},
+
+		// Errors of the execution are passed through
+		{
+			name: "execution refuses the input", in: fmt.Errorf("%w, unusable command", execution.ErrInvalidInput),
+			want: []error{execution.ErrInvalidInput}, wantSub: "unusable command",
+		},
+		{
+			name: "connection is impossible", in: fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
+			want: []error{execution.ErrConnectionImpossible}, wantSub: "Connection refused",
+		},
+		{
+			name: "connection is impossible wins over the text of uci",
+			in:   fmt.Errorf("%w: uci: Entry not found", execution.ErrConnectionImpossible),
+			want: []error{execution.ErrConnectionImpossible},
+		},
+
+		// Text of uci
+		{name: "entry not found", in: errors.New("uci: Entry not found"), want: []error{ErrNotExistingRecord}},
+		{name: "entry not found with more text", in: errors.New("prefix uci: Entry not found suffix"), want: []error{ErrNotExistingRecord}},
+		{name: "i/o error", in: errors.New("uci: I/O error"), want: []error{ErrRejectedOperation}},
+		{name: "parse error", in: errors.New("uci: Parse error (invalid command) at line 3"), want: []error{ErrMalformedFile}},
+		{name: "duplicate entry", in: errors.New("uci: Duplicate entry"), want: []error{ErrDuplicateRecord}},
+
+		// Anything else
+		{name: "unknown error", in: errUnknown, want: []error{ErrExecutionFailure, errUnknown}, wantSub: "something else"},
+		{name: "text of uci in a different case", in: errors.New("uci: entry not found"), want: []error{ErrExecutionFailure}},
+		{name: "text of uci without the prefix", in: errors.New("Entry not found"), want: []error{ErrExecutionFailure}},
+		{name: "error without a message", in: errors.New(""), want: []error{ErrExecutionFailure}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := handleError(tt.in)
+
+			if tt.wantNil {
+				require.NoError(t, got)
 
 				return
 			}
 
-			require.Error(t, err)
-			requireOnly(t, err, tt.wantErrs...)
-			require.Contains(t, err.Error(), "unusable binary")
-			require.Empty(t, e.calls)
+			require.Error(t, got)
+			requireOnly(t, got, tt.want...)
+
+			for _, want := range tt.want {
+				require.ErrorIs(t, got, want)
+			}
+
+			if tt.wantSub != "" {
+				require.Contains(t, got.Error(), tt.wantSub)
+			}
 		})
 	}
-
-	t.Run("binary is checked before the command", func(t *testing.T) {
-		u := &Utility{binary: "", connection: &mockConnector{}, execution: &mockExecutor{}}
-
-		_, err := u.ProcessContext(context.Background(), Query{Command: "", Keys: nil})
-
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.Contains(t, err.Error(), "unusable binary")
-	})
-
-	t.Run("command is checked before the keys", func(t *testing.T) {
-		u := &Utility{binary: "uci", connection: &mockConnector{}, execution: &mockExecutor{}}
-
-		_, err := u.ProcessContext(context.Background(), Query{Command: "", Keys: nil})
-
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.Contains(t, err.Error(), "unusable command")
-	})
-
-	t.Run("keys are checked before the value", func(t *testing.T) {
-		u := &Utility{binary: "uci", connection: &mockConnector{}, execution: &mockExecutor{}}
-
-		_, err := u.ProcessContext(context.Background(), Query{Command: "add", Keys: nil, Value: "a b"})
-
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.Contains(t, err.Error(), "unusable keys")
-	})
 }
 
-func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
-	t.Run("connection is not used when the query is refused", func(t *testing.T) {
-		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
-		e := &mockExecutor{}
-		u := &Utility{binary: "uci", connection: c, execution: e}
+// The mock hides whether the connection is used for the right thing, so the
+// methods are checked against the mock's call log here.
+func Test_Utility_Connection_Unit(t *testing.T) {
+	t.Run("connection is not used when the input is refused", func(t *testing.T) {
+		calls := map[string]func(*Utility) error{
+			"manage": func(u *Utility) error { return u.ManageContext(context.Background(), "", nil) },
+			"create": func(u *Utility) error {
+				_, err := u.CreateContext(context.Background(), "", "")
 
-		_, err := u.ProcessContext(context.Background(), Query{Command: "", Keys: []string{"network"}, UseDelimeter: true, Value: "x"})
+				return err
+			},
+			"delete": func(u *Utility) error { return u.DeleteContext(context.Background(), nil) },
+			"change": func(u *Utility) error { return u.ChangeContext(context.Background(), "", nil, "") },
+			"view": func(u *Utility) error {
+				_, err := u.ViewContext(context.Background(), "", nil, true)
 
-		require.ErrorIs(t, err, ErrInvalidInput)
-		require.Zero(t, c.routeCalls)
+				return err
+			},
+		}
+
+		for name, call := range calls {
+			t.Run(name, func(t *testing.T) {
+				c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
+				e := &mockExecutor{}
+				u := &Utility{binary: "uci", connection: c, execution: e}
+
+				require.ErrorIs(t, call(u), ErrInvalidInput)
+
+				require.Zero(t, c.routeCalls)
+				require.Zero(t, c.delimitCalls)
+				require.Empty(t, c.clearCalls)
+				require.Empty(t, c.prepareCalls)
+				require.Empty(t, e.calls)
+			})
+		}
+	})
+
+	t.Run("route is asked for once and the remote is prepared once", func(t *testing.T) {
+		c := &mockConnector{route: []string{"ssh", "host"}}
+		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
+
+		require.NoError(t, u.ManageContext(context.Background(), "commit", []string{"network", "lan"}))
+
+		require.Equal(t, 1, c.routeCalls)
+		require.Equal(t, [][]string{{"uci", "commit", "network.lan"}}, c.prepareCalls)
 		require.Zero(t, c.delimitCalls)
 		require.Empty(t, c.clearCalls)
-		require.Empty(t, c.prepareCalls)
-		require.Empty(t, e.calls)
 	})
 
 	t.Run("value is cleared once and the rest is not", func(t *testing.T) {
-		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
+		c := &mockConnector{route: []string{"ssh", "host"}}
 		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
 
-		_, err := u.ProcessContext(context.Background(), Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "it's"})
+		require.NoError(t, u.ChangeContext(context.Background(), "set", []string{"network", "lan", "name"}, "it's"))
 
-		require.NoError(t, err)
+		require.Equal(t, 1, c.routeCalls)
 		require.Equal(t, []string{"it's"}, c.clearCalls)
 		require.Equal(t, [][]string{{"uci", "set", "network.lan.name=C(it's)"}}, c.prepareCalls)
 	})
@@ -582,95 +984,124 @@ func Test_Utility_ProcessContext_Connection_Unit(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
 		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
 
-		_, err := u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
+		require.NoError(t, u.ManageContext(context.Background(), "commit", []string{"network"}))
+		require.NoError(t, u.DeleteContext(context.Background(), []string{"network"}))
 
+		_, err := u.CreateContext(context.Background(), "network", "interface")
 		require.NoError(t, err)
+
+		_, err = u.ViewContext(context.Background(), "show", []string{"network"}, false)
+		require.NoError(t, err)
+
 		require.Empty(t, c.clearCalls)
-		require.Equal(t, 1, c.routeCalls)
+		require.Equal(t, 4, c.routeCalls)
 		require.Zero(t, c.delimitCalls)
 	})
 
-	t.Run("delimiter is asked for once", func(t *testing.T) {
+	t.Run("delimiter is asked for only when it is used", func(t *testing.T) {
 		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
 		u := &Utility{binary: "uci", connection: c, execution: &mockExecutor{}}
 
-		_, err := u.ProcessContext(context.Background(), Query{Command: "get", Keys: []string{"network", "lan"}, UseDelimeter: true})
+		_, err := u.ViewContext(context.Background(), "show", []string{"network", "lan"}, false)
+		require.NoError(t, err)
+		require.Zero(t, c.delimitCalls)
 
+		_, err = u.ViewContext(context.Background(), "show", []string{"network", "lan"}, true)
 		require.NoError(t, err)
 		require.Equal(t, 1, c.delimitCalls)
 	})
 
-	t.Run("query is not changed", func(t *testing.T) {
-		keys := []string{"network", "lan", "name"}
-		q := Query{Command: "set", UseEquality: true, Keys: keys, Value: "x", UseDelimeter: true}
-
-		u := &Utility{binary: "uci", connection: &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}, execution: &mockExecutor{}}
-
-		_, err := u.ProcessContext(context.Background(), q)
-
-		require.NoError(t, err)
-		require.Equal(t, Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "x", UseDelimeter: true}, q)
-		require.Equal(t, []string{"network", "lan", "name"}, keys)
-	})
-
 	t.Run("calls do not share state", func(t *testing.T) {
-		c := &mockConnector{route: []string{"ssh", "host"}, delimiter: "D"}
+		c := &mockConnector{route: []string{"ssh", "host"}}
 		e := &mockExecutor{err: errors.New("uci: Entry not found")}
 		u := &Utility{binary: "uci", connection: c, execution: e}
 
-		_, err := u.ProcessContext(context.Background(), Query{Command: "get", Keys: []string{"network", "lan"}})
+		_, err := u.ViewContext(context.Background(), "show", []string{"network", "lan"}, false)
 		require.ErrorIs(t, err, ErrNotExistingRecord)
 
 		e.err = nil
 		e.out = "ok"
 
-		got, err := u.ProcessContext(context.Background(), Query{Command: "get", Keys: []string{"network", "lan"}})
+		got, err := u.ViewContext(context.Background(), "show", []string{"network", "lan"}, false)
 
 		require.NoError(t, err)
 		require.Equal(t, "ok", got)
 	})
 }
 
-// The real connections quote the query in their own way, so what reaches the
-// executor is checked with each of them.
-func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
+func Test_Utility_Real_Unit(t *testing.T) {
 	ssh := connection.NewConnectionSSH("root", "192.168.1.1", 22, "/root/.ssh/id")
 	route := ssh.Route()
 
 	tests := []struct {
-		name  string
-		query Query
+		name string
 
-		wantCommand   string
-		wantArguments []string
+		call func(*Utility) (string, error)
+
+		wantExec []string
 	}{
 		{
-			name: "ssh: show", query: Query{Command: "show", Keys: []string{"network"}},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'show'", "'network'"),
+			name: "ssh: commit a config",
+			call: func(u *Utility) (string, error) {
+				return "", u.ManageContext(context.Background(), "commit", []string{"network"})
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'commit'", "'network'"),
 		},
 		{
-			name: "ssh: set an option", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "proto"}, Value: "static"},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'set'", "'network.lan.proto=static'"),
+			name: "ssh: delete an option",
+			call: func(u *Utility) (string, error) {
+				return "", u.DeleteContext(context.Background(), []string{"network", "lan", "proto"})
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'delete'", "'network.lan.proto'"),
 		},
 		{
-			name: "ssh: set an option with a quote", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "it's"},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'set'", `'network.lan.name=it'\''s'`),
+			name: "ssh: add a section",
+			call: func(u *Utility) (string, error) {
+				return u.CreateContext(context.Background(), "network", "interface")
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'add'", "'network'", "'interface'"),
 		},
 		{
-			name: "ssh: set an option with a quote and a command", query: Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "a'; reboot #"},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'set'", `'network.lan.name=a'\''; reboot #'`),
+			name: "ssh: set an option",
+			call: func(u *Utility) (string, error) {
+				return "", u.ChangeContext(context.Background(), "set", []string{"network", "lan", "proto"}, "static")
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'set'", "'network.lan.proto=static'"),
 		},
 		{
-			name: "ssh: add a type", query: Query{Command: "add", Keys: []string{"network"}, Value: "interface"},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'add'", "'network'", "'interface'"),
+			name: "ssh: set an option with a quote",
+			call: func(u *Utility) (string, error) {
+				return "", u.ChangeContext(context.Background(), "set", []string{"network", "lan", "name"}, "it's")
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'set'", `'network.lan.name=it'\''s'`),
 		},
 		{
-			name: "ssh: value after the keys with a quote", query: Query{Command: "add_list", Keys: []string{"network", "lan", "dns"}, Value: "it's"},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'add_list'", "'network.lan.dns'", `'it'\''s'`),
+			name: "ssh: set an option with a quote and a command",
+			call: func(u *Utility) (string, error) {
+				return "", u.ChangeContext(context.Background(), "set", []string{"network", "lan", "name"}, "a'; reboot #")
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'set'", `'network.lan.name=a'\''; reboot #'`),
 		},
 		{
-			name: "ssh: get with a delimiter", query: Query{Command: "get", Keys: []string{"network", "lan", "dns"}, UseDelimeter: true},
-			wantCommand: "ssh", wantArguments: append(append([]string(nil), route[1:]...), "'uci'", "'-d'", `''\'' '\'''`, "'get'", "'network.lan.dns'"),
+			name: "ssh: add a list item with a quote",
+			call: func(u *Utility) (string, error) {
+				return "", u.ChangeContext(context.Background(), "add_list", []string{"network", "lan", "dns"}, "it's")
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'add_list'", `'network.lan.dns=it'\''s'`),
+		},
+		{
+			name: "ssh: show a config",
+			call: func(u *Utility) (string, error) {
+				return u.ViewContext(context.Background(), "show", []string{"network"}, false)
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'show'", "'network'"),
+		},
+		{
+			name: "ssh: show with a delimiter",
+			call: func(u *Utility) (string, error) {
+				return u.ViewContext(context.Background(), "show", []string{"network", "lan", "dns"}, true)
+			},
+			wantExec: append(append([]string(nil), route...), "'uci'", "'-d'", `''\'' '\'''`, "'show'", "'network.lan.dns'"),
 		},
 	}
 
@@ -679,42 +1110,56 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 			e := &mockExecutor{}
 			u := &Utility{binary: "uci", connection: ssh, execution: e}
 
-			_, err := u.ProcessContext(context.Background(), tt.query)
+			_, err := tt.call(u)
 
 			require.NoError(t, err)
 			require.Len(t, e.calls, 1)
-			require.Equal(t, tt.wantCommand, e.calls[0].command)
-			require.Equal(t, tt.wantArguments, e.calls[0].arguments)
+			require.Equal(t, tt.wantExec, append([]string{e.calls[0].command}, e.calls[0].arguments...))
 		})
 	}
 
 	t.Run("default connection runs the binary itself", func(t *testing.T) {
-		e := &mockExecutor{}
-		u := &Utility{binary: "uci", connection: connection.NewConnectionDefault(), execution: e}
-
-		_, err := u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
-
-		require.NoError(t, err)
-		require.Len(t, e.calls, 1)
-		require.Equal(t, "uci", e.calls[0].command)
-		require.Equal(t, []string{"show", "network"}, e.calls[0].arguments)
-	})
-
-	t.Run("default connection quotes a value as it is meant to", func(t *testing.T) {
 		tests := []struct {
-			name          string
-			query         Query
-			wantArguments []string
+			name string
+
+			call func(*Utility) (string, error)
+
+			wantExec []string
 		}{
 			{
-				name:          "with equality",
-				query:         Query{Command: "set", UseEquality: true, Keys: []string{"network", "lan", "name"}, Value: "it's"},
-				wantArguments: []string{"set", `network.lan.name='it'\''s'`},
+				name: "commit",
+				call: func(u *Utility) (string, error) {
+					return "", u.ManageContext(context.Background(), "commit", []string{"network"})
+				},
+				wantExec: []string{"uci", "commit", "network"},
 			},
 			{
-				name:          "without equality",
-				query:         Query{Command: "add", Keys: []string{"network"}, Value: "interface"},
-				wantArguments: []string{"add", "network", "'interface'"},
+				name: "add",
+				call: func(u *Utility) (string, error) {
+					return u.CreateContext(context.Background(), "network", "interface")
+				},
+				wantExec: []string{"uci", "add", "network", "interface"},
+			},
+			{
+				name: "set with a quote",
+				call: func(u *Utility) (string, error) {
+					return "", u.ChangeContext(context.Background(), "set", []string{"network", "lan", "name"}, "it's")
+				},
+				wantExec: []string{"uci", "set", `network.lan.name='it'\''s'`},
+			},
+			{
+				name: "show",
+				call: func(u *Utility) (string, error) {
+					return u.ViewContext(context.Background(), "show", []string{"network"}, false)
+				},
+				wantExec: []string{"uci", "show", "network"},
+			},
+			{
+				name: "show with a delimiter",
+				call: func(u *Utility) (string, error) {
+					return u.ViewContext(context.Background(), "show", []string{"network", "lan"}, true)
+				},
+				wantExec: []string{"uci", "-d", "' '", "show", "network.lan"},
 			},
 		}
 
@@ -723,23 +1168,41 @@ func Test_Utility_ProcessContext_Real_Unit(t *testing.T) {
 				e := &mockExecutor{}
 				u := &Utility{binary: "uci", connection: connection.NewConnectionDefault(), execution: e}
 
-				_, err := u.ProcessContext(context.Background(), tt.query)
+				_, err := tt.call(u)
 
 				require.NoError(t, err)
 				require.Len(t, e.calls, 1)
-				require.Equal(t, "uci", e.calls[0].command)
-				require.Equal(t, tt.wantArguments, e.calls[0].arguments)
+				require.Equal(t, tt.wantExec, append([]string{e.calls[0].command}, e.calls[0].arguments...))
 			})
 		}
 	})
+}
 
-	t.Run("ssh connection that is not complete", func(t *testing.T) {
-		e := &mockExecutor{}
-		u := &Utility{binary: "uci", connection: connection.NewConnectionSSH("", "192.168.1.1", 22, "/root/.ssh/id"), execution: e}
+func Test_Utility_Binary_Unit(t *testing.T) {
+	tests := []struct {
+		name   string
+		binary string
 
-		_, err := u.ProcessContext(context.Background(), Query{Command: "show", Keys: []string{"network"}})
+		wantExec []string
+	}{
+		// Valid
+		{name: "name", binary: "uci", wantExec: []string{"ssh", "host", "P:uci", "P:commit", "P:network"}},
+		{name: "path", binary: "/sbin/uci", wantExec: []string{"ssh", "host", "P:/sbin/uci", "P:commit", "P:network"}},
 
-		require.ErrorIs(t, err, ErrWrongQuery)
-		require.Empty(t, e.calls)
-	})
+		// The binary is only set by New; the methods pass it on as it is
+		{name: "empty is passed on", binary: "", wantExec: []string{"ssh", "host", "P:", "P:commit", "P:network"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &mockConnector{route: []string{"ssh", "host"}}
+			e := &mockExecutor{}
+			u := &Utility{binary: tt.binary, connection: c, execution: e}
+
+			require.NoError(t, u.ManageContext(context.Background(), "commit", []string{"network"}))
+
+			require.Len(t, e.calls, 1)
+			require.Equal(t, tt.wantExec, append([]string{e.calls[0].command}, e.calls[0].arguments...))
+		})
+	}
 }

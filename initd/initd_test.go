@@ -12,8 +12,8 @@ import (
 	"github.com/nomssc/go-openwrt/tools/execution"
 )
 
-// Both connections must satisfy the initd Connector interface, which now
-// requires Close() in addition to Route() and PrepareRemote().
+// Both connections must satisfy the initd Connector interface, which requires
+// CloseContext() in addition to Route() and PrepareRemote().
 var (
 	_ Connector = (*ConnectionDefault)(nil)
 	_ Connector = (*ConnectionSSH)(nil)
@@ -22,21 +22,45 @@ var (
 type ctxKey struct{}
 
 type processCall struct {
-	ctx   context.Context
-	query utility.Query
+	ctx     context.Context
+	service string
+	command string
 }
 
 // MockProcessor records every call and answers with the configured result.
 type mockProcessor struct {
-	out   string
 	err   error
 	calls []processCall
 }
 
-func (m *mockProcessor) ProcessContext(ctx context.Context, q utility.Query) (string, error) {
-	m.calls = append(m.calls, processCall{ctx: ctx, query: q})
+func (m *mockProcessor) QueryContext(ctx context.Context, service, command string) error {
+	m.calls = append(m.calls, processCall{ctx: ctx, service: service, command: command})
 
-	return m.out, m.err
+	return m.err
+}
+
+type closeCall struct {
+	ctx context.Context
+}
+
+// MockConnection records when it is closed.
+type mockConnection struct {
+	err   error
+	calls []closeCall
+}
+
+func (m *mockConnection) CloseContext(ctx context.Context) error {
+	m.calls = append(m.calls, closeCall{ctx: ctx})
+
+	return m.err
+}
+
+func (m *mockConnection) Route() []string {
+	return nil
+}
+
+func (m *mockConnection) PrepareRemote(arguments []string) []string {
+	return arguments
 }
 
 // Sentinels are all the errors that the package answers with itself. A case
@@ -120,54 +144,47 @@ type lifecycleCase struct {
 	name string
 
 	target string
-	out    string
 	err    error
 
-	wantQuery utility.Query
-	wantErrs  []error
-	wantSub   string
-	wantCalls int
+	wantService string
+	wantCommand string
+	wantErrs    []error
+	wantSub     string
+	wantCalls   int
 }
 
 // LifecycleCases is shared by all five actions, because they differ only in
 // the command that is sent.
 func lifecycleCases(command string) []lifecycleCase {
-	q := func(target string) utility.Query { return utility.Query{Target: target, Command: command} }
-
 	cases := []lifecycleCase{
 		// Valid
-		{name: "service name", target: "network", wantQuery: q("network"), wantCalls: 1},
-		{name: "another service", target: "firewall", wantQuery: q("firewall"), wantCalls: 1},
-		{name: "with a dash, a dot and an underscore", target: "my-service_v2.d", wantQuery: q("my-service_v2.d"), wantCalls: 1},
-		{name: "output is ignored", target: "network", out: "Starting network...\n", wantQuery: q("network"), wantCalls: 1},
-		{name: "target is not checked beyond being blank", target: "a'; reboot #", wantQuery: q("a'; reboot #"), wantCalls: 1},
-		{name: "target with a path is not checked here", target: "../network", wantQuery: q("../network"), wantCalls: 1},
-		{name: "target with spaces around is not trimmed", target: " network ", wantQuery: q(" network "), wantCalls: 1},
+		{name: "service name", target: "network", wantService: "network", wantCommand: command, wantCalls: 1},
+		{name: "another service", target: "firewall", wantService: "firewall", wantCommand: command, wantCalls: 1},
+		{name: "with a dash, a dot and an underscore", target: "my-service_v2.d", wantService: "my-service_v2.d", wantCommand: command, wantCalls: 1},
+		{name: "target is not checked beyond being blank", target: "a'; reboot #", wantService: "a'; reboot #", wantCommand: command, wantCalls: 1},
+		{name: "target with a path is not checked here", target: "../network", wantService: "../network", wantCommand: command, wantCalls: 1},
+		{name: "target with spaces around is not trimmed", target: " network ", wantService: " network ", wantCommand: command, wantCalls: 1},
 
 		// Invalid: processing
 		{
 			name: "processor fails", target: "network", err: errProcessor,
-			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, errProcessor}, wantCalls: 1,
+			wantService: "network", wantCommand: command, wantErrs: []error{ErrProcessingFailure, errProcessor}, wantCalls: 1,
 		},
 		{
-			name: "processor fails with an output", target: "network", out: "partial", err: errProcessor,
-			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, errProcessor}, wantCalls: 1,
-		},
-		{
-			name: "processor refuses the target", target: "a/b", err: fmt.Errorf("%w, unusable target", utility.ErrInvalidInput),
-			wantQuery: q("a/b"), wantErrs: []error{ErrProcessingFailure, utility.ErrInvalidInput}, wantSub: "unusable target", wantCalls: 1,
+			name: "processor refuses the target", target: "a/b", err: fmt.Errorf("%w, unusable service", utility.ErrInvalidInput),
+			wantService: "a/b", wantCommand: command, wantErrs: []error{ErrProcessingFailure, utility.ErrInvalidInput}, wantSub: "unusable service", wantCalls: 1,
 		},
 		{
 			name: "processor has no route", target: "network", err: fmt.Errorf("%w, some parts are missing", utility.ErrWrongQuery),
-			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, utility.ErrWrongQuery}, wantCalls: 1,
+			wantService: "network", wantCommand: command, wantErrs: []error{ErrProcessingFailure, utility.ErrWrongQuery}, wantCalls: 1,
 		},
 		{
 			name: "script fails", target: "network", err: fmt.Errorf("%w: exit status 1", utility.ErrExecutionFailure),
-			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, utility.ErrExecutionFailure}, wantSub: "exit status 1", wantCalls: 1,
+			wantService: "network", wantCommand: command, wantErrs: []error{ErrProcessingFailure, utility.ErrExecutionFailure}, wantSub: "exit status 1", wantCalls: 1,
 		},
 		{
 			name: "connection is impossible", target: "network", err: fmt.Errorf("%w: ssh: Connection refused", execution.ErrConnectionImpossible),
-			wantQuery: q("network"), wantErrs: []error{ErrProcessingFailure, execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantCalls: 1,
+			wantService: "network", wantCommand: command, wantErrs: []error{ErrProcessingFailure, execution.ErrConnectionImpossible}, wantSub: "Connection refused", wantCalls: 1,
 		},
 	}
 
@@ -185,7 +202,7 @@ func lifecycleCases(command string) []lifecycleCase {
 func requireLifecycle(t *testing.T, tt lifecycleCase, call func(*InitD, context.Context) error) {
 	t.Helper()
 
-	m := &mockProcessor{out: tt.out, err: tt.err}
+	m := &mockProcessor{err: tt.err}
 	i := &InitD{utility: m, target: tt.target}
 
 	ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
@@ -211,7 +228,8 @@ func requireLifecycle(t *testing.T, tt lifecycleCase, call func(*InitD, context.
 	require.Len(t, m.calls, tt.wantCalls)
 
 	if tt.wantCalls == 1 {
-		require.Equal(t, tt.wantQuery, m.calls[0].query)
+		require.Equal(t, tt.wantService, m.calls[0].service)
+		require.Equal(t, tt.wantCommand, m.calls[0].command)
 		require.Same(t, ctx, m.calls[0].ctx)
 	}
 }
@@ -280,12 +298,12 @@ func Test_InitD_Commands_Unit(t *testing.T) {
 
 			require.NoError(t, tt.call(i, context.Background()))
 			require.Len(t, m.calls, 1)
-			require.Equal(t, tt.want, m.calls[0].query.Command)
-			require.Equal(t, "network", m.calls[0].query.Target)
+			require.Equal(t, tt.want, m.calls[0].command)
+			require.Equal(t, "network", m.calls[0].service)
 
-			require.False(t, seen[m.calls[0].query.Command], "two methods send the same command")
+			require.False(t, seen[m.calls[0].command], "two methods send the same command")
 
-			seen[m.calls[0].query.Command] = true
+			seen[m.calls[0].command] = true
 		})
 	}
 
@@ -299,8 +317,8 @@ func Test_InitD_Commands_Unit(t *testing.T) {
 
 		require.NoError(t, i.StopContext(context.Background()))
 		require.Len(t, m.calls, 2)
-		require.Equal(t, "start", m.calls[0].query.Command)
-		require.Equal(t, "stop", m.calls[1].query.Command)
+		require.Equal(t, "start", m.calls[0].command)
+		require.Equal(t, "stop", m.calls[1].command)
 	})
 
 	t.Run("blank target is refused before the processor is used", func(t *testing.T) {
@@ -313,6 +331,94 @@ func Test_InitD_Commands_Unit(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidInput, tt.name)
 			require.Empty(t, m.calls, tt.name)
 		}
+	})
+}
+
+func Test_InitD_CloseContext_Unit(t *testing.T) {
+	t.Run("connection is closed once", func(t *testing.T) {
+		c := &mockConnection{}
+		i := &InitD{connection: c}
+
+		ctx := context.WithValue(context.Background(), ctxKey{}, "close")
+
+		require.NoError(t, i.CloseContext(ctx))
+
+		require.Len(t, c.calls, 1)
+		require.Same(t, ctx, c.calls[0].ctx)
+	})
+
+	t.Run("error of the connection is returned as it is", func(t *testing.T) {
+		errClose := errors.New("close failed")
+
+		c := &mockConnection{err: errClose}
+		i := &InitD{connection: c}
+
+		err := i.CloseContext(context.Background())
+
+		require.ErrorIs(t, err, errClose)
+		requireOnly(t, err)
+	})
+}
+
+func Test_InitD_process_Unit(t *testing.T) {
+	tests := []struct {
+		name string
+
+		target  string
+		command string
+
+		wantErrs  []error
+		wantSub   string
+		wantCalls int
+	}{
+		// Invalid
+		{name: "blank target", target: " ", command: "start", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+		{name: "blank command", target: "network", command: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "whitespace command", target: "network", command: " \t\n", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable command"},
+		{name: "target is checked before the command", target: "", command: "", wantErrs: []error{ErrInvalidInput}, wantSub: "unusable target"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &mockProcessor{}
+			i := &InitD{utility: m, target: tt.target}
+
+			err := safely(func() error { return i.process(context.Background(), tt.command) })
+
+			require.Error(t, err)
+			requireOnly(t, err, tt.wantErrs...)
+
+			for _, want := range tt.wantErrs {
+				require.ErrorIs(t, err, want)
+			}
+
+			require.Contains(t, err.Error(), tt.wantSub)
+			require.Empty(t, m.calls)
+		})
+	}
+
+	t.Run("valid target and command are processed", func(t *testing.T) {
+		m := &mockProcessor{}
+		i := &InitD{utility: m, target: "network"}
+
+		ctx := context.WithValue(context.Background(), ctxKey{}, "process")
+
+		require.NoError(t, i.process(ctx, "start"))
+		require.Len(t, m.calls, 1)
+		require.Equal(t, "network", m.calls[0].service)
+		require.Equal(t, "start", m.calls[0].command)
+		require.Same(t, ctx, m.calls[0].ctx)
+	})
+
+	t.Run("failure of the processor is wrapped", func(t *testing.T) {
+		m := &mockProcessor{err: errProcessor}
+		i := &InitD{utility: m, target: "network"}
+
+		err := i.process(context.Background(), "start")
+
+		require.ErrorIs(t, err, ErrProcessingFailure)
+		require.ErrorIs(t, err, errProcessor)
+		requireOnly(t, err, ErrProcessingFailure)
 	})
 }
 

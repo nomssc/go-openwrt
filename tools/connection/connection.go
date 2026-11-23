@@ -122,10 +122,6 @@ func (c *ConnectionSSH) CloseContext(ctx context.Context) error {
 }
 
 func (c *ConnectionSSH) Route() []string {
-	if strings.TrimSpace(c.user) == "" || strings.TrimSpace(c.address) == "" || c.port <= 0 || strings.TrimSpace(c.key) == "" {
-		return nil
-	}
-
 	credentials := make([]string, 0, len(c.options)+6)
 	credentials = append(credentials, c.binary)
 	credentials = append(credentials, c.options...)

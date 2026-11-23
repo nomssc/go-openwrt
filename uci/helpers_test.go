@@ -2,21 +2,20 @@ package uci
 
 import (
 	"fmt"
-	"github.com/nomssc/go-openwrt/tools/validation"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// Opt builds the Option that the converter is expected to produce.
+// opt builds the Option that the converter is expected to produce.
 func opt(name string, values ...string) Option {
 	return Option{name: name, values: values}
 }
 
-// Sec builds the Section that the converter is expected to produce.
-func sec(name, stype string, options ...Option) Section {
-	return Section{name: name, stype: stype, options: options}
+// sec builds the Section that the converter is expected to produce.
+func sec(name, tt string, options ...Option) Section {
+	return Section{name: name, tt: tt, options: options}
 }
 
 func testLines(l ...string) string {
@@ -26,6 +25,19 @@ func testLines(l ...string) string {
 // NoPanic runs f and fails the test, instead of stopping the whole run, when f
 // panics. The parsers index into what they split, so a bad input could do that.
 func noPanic[T any](t *testing.T, f func() T) (out T) {
+	t.Helper()
+
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("panicked: %v", p)
+		}
+	}()
+
+	return f()
+}
+
+// NoPanic2 is NoPanic for the lookups that answer with a value and a flag.
+func noPanic2[A, B any](t *testing.T, f func() (A, B)) (first A, second B) {
 	t.Helper()
 
 	defer func() {
@@ -63,73 +75,6 @@ func Test_sanitize_Unit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, sanitize(tt.in))
-		})
-	}
-}
-
-func Test_isValidKeys_Unit(t *testing.T) {
-	tests := []struct {
-		name string
-		in   []string
-		want bool
-	}{
-		// Valid
-		{name: "config only", in: []string{"network"}, want: true},
-		{name: "config and section", in: []string{"network", "lan"}, want: true},
-		{name: "config, section and option", in: []string{"network", "lan", "proto"}, want: true},
-		{name: "underscore and digits", in: []string{"a_1", "b_2", "c_3"}, want: true},
-		{name: "section with an underscore and a digit", in: []string{"network", "wan_6", "proto"}, want: true},
-		{name: "upper case", in: []string{"Network", "LAN", "Proto"}, want: true},
-		{name: "digits only section", in: []string{"network", "0"}, want: true},
-		{name: "anonymous section", in: []string{"network", "@rule[0]"}, want: true},
-		{name: "anonymous section option", in: []string{"firewall", "@rule[0]", "name"}, want: true},
-		{name: "anonymous section with a long index", in: []string{"firewall", "@rule[12]", "name"}, want: true},
-		{name: "anonymous section counted from the end", in: []string{"firewall", "@rule[-1]", "name"}, want: true},
-
-		// Invalid: size
-		{name: "nil", in: nil, want: false},
-		{name: "empty", in: []string{}, want: false},
-		{name: "four parts", in: []string{"network", "lan", "proto", "extra"}, want: false},
-
-		// Invalid: empty parts
-		{name: "empty config", in: []string{""}, want: false},
-		{name: "empty section", in: []string{"network", ""}, want: false},
-		{name: "empty option", in: []string{"network", "lan", ""}, want: false},
-		{name: "whitespace config", in: []string{" "}, want: false},
-
-		// Invalid: characters
-		{name: "dash in config", in: []string{"net-work"}, want: false},
-		{name: "dash in section", in: []string{"network", "la-n"}, want: false},
-		{name: "dash in option", in: []string{"network", "lan", "pr-oto"}, want: false},
-		{name: "space in config", in: []string{"net work"}, want: false},
-		{name: "space in section", in: []string{"network", "la n"}, want: false},
-		{name: "dot in config", in: []string{"network.x"}, want: false},
-		{name: "dot in option", in: []string{"network", "lan", "pr.oto"}, want: false},
-		{name: "non-ascii config", in: []string{"réseau"}, want: false},
-		{name: "non-ascii section", in: []string{"network", "lán"}, want: false},
-		{name: "at sign in config", in: []string{"@rule[0]", "lan"}, want: false},
-		{name: "at sign in option", in: []string{"network", "lan", "@x"}, want: false},
-
-		// Invalid: anonymous sections
-		{name: "only an at sign", in: []string{"network", "@"}, want: false},
-		{name: "no brackets", in: []string{"network", "@rule"}, want: false},
-		{name: "only an opening bracket", in: []string{"network", "@rule["}, want: false},
-		{name: "only a closing bracket", in: []string{"network", "@rule]"}, want: false},
-		{name: "no closing bracket", in: []string{"network", "@rule[0"}, want: false},
-		{name: "no opening bracket", in: []string{"network", "@rule0]"}, want: false},
-		{name: "empty index", in: []string{"network", "@rule[]"}, want: false},
-		{name: "index is not a number", in: []string{"network", "@rule[x]"}, want: false},
-		{name: "index with a space", in: []string{"network", "@rule[ 1]"}, want: false},
-		{name: "index with a fraction", in: []string{"network", "@rule[1.5]"}, want: false},
-		{name: "text after the brackets", in: []string{"network", "@rule[0]x"}, want: false},
-		{name: "dash in the type", in: []string{"network", "@ru-le[0]"}, want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := noPanic(t, func() bool { return validation.IsValidKeys(tt.in) })
-
-			require.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -238,71 +183,79 @@ func Test_toType_Unit(t *testing.T) {
 		name string
 		in   string
 		want string
+		ok   bool
 	}{
 		// Valid
-		{name: "simple word", in: "interface", want: "interface"},
-		{name: "with underscore", in: "wan_6", want: "wan_6"},
-		{name: "digits only", in: "123", want: "123"},
-		{name: "surrounding whitespace", in: "  interface\n", want: "interface"},
-		{name: "crlf line ending", in: "interface\r\n", want: "interface"},
+		{name: "simple word", in: "interface", want: "interface", ok: true},
+		{name: "with underscore", in: "wan_6", want: "wan_6", ok: true},
+		{name: "digits only", in: "123", want: "123", ok: true},
+		{name: "surrounding whitespace", in: "  interface\n", want: "interface", ok: true},
+		{name: "crlf line ending", in: "interface\r\n", want: "interface", ok: true},
 
 		// Empty
-		{name: "empty", in: "", want: ""},
-		{name: "only whitespace", in: "  \n\t ", want: ""},
+		{name: "empty", in: "", want: "", ok: false},
+		{name: "only whitespace", in: "  \n\t ", want: "", ok: false},
 
 		// Several lines
-		{name: "two lines", in: "a\nb", want: ""},
-		{name: "two lines with blank between", in: "a\n\nb", want: ""},
+		{name: "two lines", in: "a\nb", want: "", ok: false},
+		{name: "two lines with blank between", in: "a\n\nb", want: "", ok: false},
 
 		// Invalid characters
-		{name: "dash", in: "inter-face", want: ""},
-		{name: "inner space", in: "inter face", want: ""},
-		{name: "dot", in: "inter.face", want: ""},
-		{name: "at sign", in: "inter@face", want: ""},
-		{name: "quotes", in: "'interface'", want: ""},
-		{name: "non-ascii", in: "über", want: ""},
+		{name: "dash", in: "inter-face", want: "", ok: false},
+		{name: "inner space", in: "inter face", want: "", ok: false},
+		{name: "dot", in: "inter.face", want: "", ok: false},
+		{name: "at sign", in: "inter@face", want: "", ok: false},
+		{name: "quotes", in: "'interface'", want: "", ok: false},
+		{name: "non-ascii", in: "über", want: "", ok: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, toType(tt.in))
+			got, ok := toType(tt.in)
+
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.ok, ok)
 		})
 	}
 }
 
-func Test_toValues_Unit(t *testing.T) {
+func Test_toValue_Unit(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
 		want []string
+		ok   bool
 	}{
 		// Valid
-		{name: "single value", in: "'a'", want: []string{"a"}},
-		{name: "two values on one line", in: "'a' 'b'", want: []string{"a", "b"}},
-		{name: "values on separate lines", in: "'a'\n'b'", want: []string{"a", "b"}},
-		{name: "indented values on separate lines", in: "'a'\n  'b'\n\t'c'", want: []string{"a", "b", "c"}},
-		{name: "value spanning lines", in: "'line one\nline two'", want: []string{"line one line two"}},
-		{name: "value spanning lines and another value", in: "'a\nb' 'c'", want: []string{"a b", "c"}},
-		{name: "crlf line endings", in: "'a'\r\n'b'", want: []string{"a", "b"}},
-		{name: "surrounding whitespace", in: "\n  'a'  \n", want: []string{"a"}},
-		{name: "unquoted value", in: "a", want: []string{"a"}},
-		{name: "escaped quote", in: `'it'\''s'`, want: []string{"it's"}},
-		{name: "empty value at the end is skipped", in: "'a' ''", want: []string{"a"}},
-		{name: "empty value on its own line is skipped", in: "'a'\n''", want: []string{"a"}},
+		{name: "single value", in: "'a'", want: []string{"a"}, ok: true},
+		{name: "two values on one line", in: "'a' 'b'", want: []string{"a", "b"}, ok: true},
+		{name: "values on separate lines", in: "'a'\n'b'", want: []string{"a", "b"}, ok: true},
+		{name: "indented values on separate lines", in: "'a'\n  'b'\n\t'c'", want: []string{"a", "b", "c"}, ok: true},
+		{name: "value spanning lines", in: "'line one\nline two'", want: []string{"line one line two"}, ok: true},
+		{name: "value spanning lines and another value", in: "'a\nb' 'c'", want: []string{"a b", "c"}, ok: true},
+		{name: "crlf line endings", in: "'a'\r\n'b'", want: []string{"a", "b"}, ok: true},
+		{name: "surrounding whitespace", in: "\n  'a'  \n", want: []string{"a"}, ok: true},
+		{name: "unquoted value", in: "a", want: []string{"a"}, ok: true},
+		{name: "escaped quote", in: `'it'\''s'`, want: []string{"it's"}, ok: true},
+		{name: "empty value at the end is skipped", in: "'a' ''", want: []string{"a"}, ok: true},
+		{name: "empty value on its own line is skipped", in: "'a'\n''", want: []string{"a"}, ok: true},
 
 		// Empty
-		{name: "empty", in: "", want: nil},
-		{name: "only spaces", in: "   ", want: nil},
-		{name: "only whitespace and newlines", in: "\n \t\n", want: nil},
-		{name: "single quote", in: "'", want: nil},
-		{name: "empty quoted value", in: "''", want: nil},
-		{name: "quoted space", in: "' '", want: nil},
-		{name: "quoted spaces", in: "'   '", want: nil},
+		{name: "empty", in: "", want: nil, ok: false},
+		{name: "only spaces", in: "   ", want: nil, ok: false},
+		{name: "only whitespace and newlines", in: "\n \t\n", want: nil, ok: false},
+		{name: "single quote", in: "'", want: nil, ok: false},
+		{name: "empty quoted value", in: "''", want: nil, ok: false},
+		{name: "quoted space", in: "' '", want: nil, ok: false},
+		{name: "quoted spaces", in: "'   '", want: nil, ok: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, toValues(tt.in))
+			got, ok := toValue(tt.in)
+
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.ok, ok)
 		})
 	}
 }
@@ -312,7 +265,7 @@ func Test_toPoly_Unit(t *testing.T) {
 		name         string
 		in           string
 		wantSections []Section
-		wantKinds    map[string][]string
+		wantTypes    map[string][]string
 	}{
 		// Valid
 		{
@@ -322,7 +275,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan.proto='static'",
 			),
 			wantSections: []Section{sec("lan", "interface", opt("proto", "static"))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "options keep the order of the input",
@@ -337,7 +290,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				opt("ipaddr", "192.168.1.1"),
 				opt("netmask", "255.255.255.0"),
 			)},
-			wantKinds: map[string][]string{"interface": {"lan"}},
+			wantTypes: map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "option with several values",
@@ -346,7 +299,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan.dns='8.8.8.8' '8.8.4.4'",
 			),
 			wantSections: []Section{sec("lan", "interface", opt("dns", "8.8.8.8", "8.8.4.4"))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "option value with equals sign",
@@ -355,7 +308,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan.opt='a=b'",
 			),
 			wantSections: []Section{sec("lan", "interface", opt("opt", "a=b"))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "value keeps its padding",
@@ -364,7 +317,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan.opt='  padded  '",
 			),
 			wantSections: []Section{sec("lan", "interface", opt("opt", "  padded  "))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "two sections of the same type keep the order of the input",
@@ -379,7 +332,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				sec("loopback", "interface", opt("device", "lo"), opt("proto", "static")),
 				sec("lan", "interface", opt("proto", "static")),
 			},
-			wantKinds: map[string][]string{"interface": {"loopback", "lan"}},
+			wantTypes: map[string][]string{"interface": {"loopback", "lan"}},
 		},
 		{
 			name: "sections are not sorted",
@@ -393,7 +346,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				sec("wan", "interface", opt("proto", "dhcp")),
 				sec("lan", "interface", opt("proto", "static")),
 			},
-			wantKinds: map[string][]string{"interface": {"wan", "lan"}},
+			wantTypes: map[string][]string{"interface": {"wan", "lan"}},
 		},
 		{
 			name: "sections of different types",
@@ -407,7 +360,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				sec("lan", "interface", opt("proto", "static")),
 				sec("br", "device", opt("name", "br-lan")),
 			},
-			wantKinds: map[string][]string{"interface": {"lan"}, "device": {"br"}},
+			wantTypes: map[string][]string{"interface": {"lan"}, "device": {"br"}},
 		},
 		{
 			name: "types are collected across the input",
@@ -424,7 +377,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				sec("br", "device", opt("name", "br-lan")),
 				sec("wan", "interface", opt("proto", "dhcp")),
 			},
-			wantKinds: map[string][]string{"interface": {"lan", "wan"}, "device": {"br"}},
+			wantTypes: map[string][]string{"interface": {"lan", "wan"}, "device": {"br"}},
 		},
 		{
 			name: "anonymous sections",
@@ -439,7 +392,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				sec("@rule[0]", "rule", opt("name", "Allow-DHCP"), opt("proto", "udp")),
 				sec("@rule[1]", "rule", opt("name", "Allow-Ping")),
 			},
-			wantKinds: map[string][]string{"rule": {"@rule[0]", "@rule[1]"}},
+			wantTypes: map[string][]string{"rule": {"@rule[0]", "@rule[1]"}},
 		},
 		{
 			name: "multiline value followed by another option",
@@ -450,7 +403,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"foo.bar.other='x'",
 			),
 			wantSections: []Section{sec("bar", "baz", opt("text", "line one line two"), opt("other", "x"))},
-			wantKinds:    map[string][]string{"baz": {"bar"}},
+			wantTypes:    map[string][]string{"baz": {"bar"}},
 		},
 		{
 			name: "multiline value over three lines",
@@ -461,7 +414,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"three'",
 			),
 			wantSections: []Section{sec("bar", "baz", opt("text", "one two three"))},
-			wantKinds:    map[string][]string{"baz": {"bar"}},
+			wantTypes:    map[string][]string{"baz": {"bar"}},
 		},
 		{
 			name: "multiline value with crlf line endings followed by another option",
@@ -469,7 +422,7 @@ func Test_toPoly_Unit(t *testing.T) {
 			wantSections: []Section{
 				sec("bar", "baz", opt("text", "line one line two"), opt("other", "x")),
 			},
-			wantKinds: map[string][]string{"baz": {"bar"}},
+			wantTypes: map[string][]string{"baz": {"bar"}},
 		},
 		{
 			name: "multiline value with a trailing space after the closing quote",
@@ -480,7 +433,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"foo.bar.other='x'",
 			),
 			wantSections: []Section{sec("bar", "baz", opt("text", "line one line two"), opt("other", "x"))},
-			wantKinds:    map[string][]string{"baz": {"bar"}},
+			wantTypes:    map[string][]string{"baz": {"bar"}},
 		},
 		{
 			name: "escaped quote in value",
@@ -489,13 +442,13 @@ func Test_toPoly_Unit(t *testing.T) {
 				`system.cfg.hostname='it'\''s'`,
 			),
 			wantSections: []Section{sec("cfg", "system", opt("hostname", "it's"))},
-			wantKinds:    map[string][]string{"system": {"cfg"}},
+			wantTypes:    map[string][]string{"system": {"cfg"}},
 		},
 		{
 			name:         "surrounding whitespace and crlf line endings",
 			in:           "\n  network.lan=interface\r\n  network.lan.proto='static'\r\n",
 			wantSections: []Section{sec("lan", "interface", opt("proto", "static"))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "section without options is skipped",
@@ -505,7 +458,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.wan.proto='dhcp'",
 			),
 			wantSections: []Section{sec("wan", "interface", opt("proto", "dhcp"))},
-			wantKinds:    map[string][]string{"interface": {"wan"}},
+			wantTypes:    map[string][]string{"interface": {"wan"}},
 		},
 		{
 			name: "section without options at the end is skipped",
@@ -515,7 +468,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan=interface",
 			),
 			wantSections: []Section{sec("wan", "interface", opt("proto", "dhcp"))},
-			wantKinds:    map[string][]string{"interface": {"wan"}},
+			wantTypes:    map[string][]string{"interface": {"wan"}},
 		},
 		{
 			name: "a repeated option keeps its place and takes the last value",
@@ -526,7 +479,7 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan.proto='dhcp'",
 			),
 			wantSections: []Section{sec("lan", "interface", opt("proto", "dhcp"), opt("ipaddr", "10.0.0.1"))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 		{
 			name: "empty entries of a value are skipped",
@@ -535,16 +488,17 @@ func Test_toPoly_Unit(t *testing.T) {
 				"network.lan.dns='8.8.8.8' '' '8.8.4.4'",
 			),
 			wantSections: []Section{sec("lan", "interface", opt("dns", "8.8.8.8", "8.8.4.4"))},
-			wantKinds:    map[string][]string{"interface": {"lan"}},
+			wantTypes:    map[string][]string{"interface": {"lan"}},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := noPanic(t, func() Poly { return toPoly(tt.in) })
+			got, ok := noPanic2(t, func() (Poly, bool) { return toPoly(tt.in) })
 
+			require.True(t, ok)
 			require.Equal(t, tt.wantSections, got.sections)
-			require.Equal(t, tt.wantKinds, got.ctypes)
+			require.Equal(t, tt.wantTypes, got.types)
 		})
 	}
 
@@ -685,8 +639,9 @@ func Test_toPoly_Unit(t *testing.T) {
 
 	for _, tt := range invalid {
 		t.Run(tt.name, func(t *testing.T) {
-			got := noPanic(t, func() Poly { return toPoly(tt.in) })
+			got, ok := noPanic2(t, func() (Poly, bool) { return toPoly(tt.in) })
 
+			require.False(t, ok)
 			require.Equal(t, Poly{}, got)
 		})
 	}
@@ -712,27 +667,30 @@ func Test_toPoly_Unit(t *testing.T) {
 			wantNames = append(wantNames, name)
 		}
 
-		got := noPanic(t, func() Poly { return toPoly(testLines(lines...)) })
+		got, ok := noPanic2(t, func() (Poly, bool) { return toPoly(testLines(lines...)) })
 
+		require.True(t, ok)
 		require.Equal(t, sections, got.sections)
-		require.Equal(t, map[string][]string{"interface": wantNames}, got.ctypes)
+		require.Equal(t, map[string][]string{"interface": wantNames}, got.types)
 	})
 
 	t.Run("sections and types do not share storage", func(t *testing.T) {
-		got := toPoly(testLines(
+		got, ok := toPoly(testLines(
 			"network.lan=interface",
 			"network.lan.proto='static'",
 		))
+		require.True(t, ok)
 
-		other := toPoly(testLines(
+		other, ok := toPoly(testLines(
 			"network.lan=interface",
 			"network.lan.proto='static'",
 		))
+		require.True(t, ok)
 
 		got.sections[0].options[0].values[0] = "changed"
-		got.ctypes["interface"][0] = "changed"
+		got.types["interface"][0] = "changed"
 
 		require.Equal(t, []Section{sec("lan", "interface", opt("proto", "static"))}, other.sections)
-		require.Equal(t, map[string][]string{"interface": {"lan"}}, other.ctypes)
+		require.Equal(t, map[string][]string{"interface": {"lan"}}, other.types)
 	})
 }

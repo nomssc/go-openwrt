@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-
 // sshBaseOptions is what every ssh call has to start with, before the
 // multiplexing options that are added per connection.
 var sshBaseOptions = []string{
@@ -102,7 +101,7 @@ func Test_NewConnectionSSH_Unit(t *testing.T) {
 		{name: "usual values", user: "root", address: "192.168.1.1", port: 22, key: "/root/.ssh/id"},
 		{name: "host name", user: "admin", address: "router.lan", port: 2222, key: "/home/a/key"},
 
-		// New only stores what it is given: Route refuses the values that are not usable
+		// New only stores what it is given: it does not check the values.
 		{name: "empty values", user: "", address: "", port: 0, key: ""},
 		{name: "negative port", user: "root", address: "192.168.1.1", port: -1, key: "/k"},
 		{name: "blank values", user: " ", address: " ", port: 22, key: " "},
@@ -233,7 +232,7 @@ func Test_ConnectionSSH_Route_Unit(t *testing.T) {
 		{name: "ipv6 address", user: "root", address: "fe80::1", port: 22, key: "k"},
 		{name: "key with a space is one argument", user: "root", address: "h", port: 22, key: "/my keys/id"},
 
-		// Invalid
+		// Route only passes on what the connection stores: it does not check it.
 		{name: "empty user", user: "", address: "h", port: 22, key: "k"},
 		{name: "blank user", user: "  ", address: "h", port: 22, key: "k"},
 		{name: "tab user", user: "\t", address: "h", port: 22, key: "k"},
@@ -248,23 +247,19 @@ func Test_ConnectionSSH_Route_Unit(t *testing.T) {
 		{name: "nothing", user: "", address: "", port: 0, key: ""},
 		{name: "only the user", user: "root"},
 		{name: "only the port", port: 22},
+		{name: "values are not trimmed", user: " root ", address: " h ", port: 22, key: " k "},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := NewConnectionSSH(tt.user, tt.address, tt.port, tt.key).Route()
 
-			// Invalid inputs produce nil from Route.
-			if strings.TrimSpace(tt.user) == "" || strings.TrimSpace(tt.address) == "" || tt.port <= 0 || strings.TrimSpace(tt.key) == "" {
-				require.Nil(t, got)
-				return
-			}
-
 			expected := append(
 				append([]string{"ssh"}, expectedSSHOptions(tt.user, tt.address, tt.port)...),
 				"-i", tt.key, "-p", fmt.Sprintf("%d", tt.port), fmt.Sprintf("%s@%s", tt.user, tt.address),
 			)
 
+			require.NotNil(t, got)
 			require.Equal(t, expected, got)
 		})
 	}

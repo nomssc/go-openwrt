@@ -45,105 +45,57 @@ func New(connection Connector) *Utility {
 		binary: "uci",
 	}
 }
-
-type Query struct {
-	Command string
-	Keys    []string
-	Value   string
-
-	UseDelimeter bool
-	UseEquality  bool
-}
-
-func (u *Utility) ProcessContext(ctx context.Context, query Query) (string, error) {
-	if strings.TrimSpace(u.binary) == "" {
-		return "", fmt.Errorf("%w, unusable binary", ErrInvalidInput)
+func (u *Utility) ManageContext(ctx context.Context, command string, path []string) error {
+	if strings.TrimSpace(command) == "" {
+		return fmt.Errorf("%w, unusable command", ErrInvalidInput)
 	}
-	if !validation.IsAlphanumeric(query.Command) {
-		return "", fmt.Errorf("%w, unusable command", ErrInvalidInput)
-	}
-	if !validation.IsValidKeys(query.Keys) {
-		return "", fmt.Errorf("%w, unusable keys", ErrInvalidInput)
-	}
-	if (len(query.Keys) <= 2 && strings.TrimSpace(query.Value) != "") && !validation.IsAlphanumeric(query.Value) {
-		return "", fmt.Errorf("%w, unusable ctype", ErrInvalidInput)
-	}
-
-	command := u.buildRequest(query)
-	if len(command) == 0 {
-		return "", fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
-	}
-
-	out, err := u.execution.RunContext(ctx, command[0], command[1:]...)
-	if err != nil {
-		e := err.Error()
-
-		switch {
-		case errors.Is(err, execution.ErrInvalidInput) || errors.Is(err, execution.ErrConnectionImpossible):
-			return "", err
-		default:
-			switch {
-			case strings.Contains(e, "uci: Entry not found"):
-				return "", ErrNotExistingRecord
-			case strings.Contains(e, "uci: I/O error"):
-				return "", ErrRejectedOperation
-			case strings.Contains(e, "uci: Parse error"):
-				return "", ErrMalformedFile
-			case strings.Contains(e, "uci: Duplicate entry"):
-				return "", ErrDuplicateRecord
-			default:
-				return "", fmt.Errorf("%w: %w", ErrExecutionFailure, err)
-			}
-		}
-	}
-
-	return out, nil
-}
-
-func (u *Utility) buildRequest(query Query) []string {
-	if strings.TrimSpace(u.binary) == "" || strings.TrimSpace(query.Command) == "" || len(query.Keys) == 0 {
-		return nil
+	if !validation.IsValidPath(path) {
+		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
 	}
 
 	credentials := u.connection.Route()
-	if credentials == nil {
-		return nil
+
+	remote := make([]string, 0, 3)
+	remote = append(remote,
+		u.binary,
+		command,
+		strings.Join(path, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	c := make([]string, 0, len(credentials)+len(remote))
+	c = append(c, credentials...)
+	c = append(c, remote...)
+
+	if len(c) < 2 {
+		return fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
 	}
 
-	remote := make([]string, 0, 6)
-
-	remote = append(remote, u.binary)
-
-	if query.UseDelimeter {
-		delimiter := u.connection.Delimit()
-		if delimiter == "" {
-			return nil
-		}
-
-		remote = append(remote, "-d", delimiter)
+	_, err := u.execution.RunContext(ctx, c[0], c[1:]...)
+	if err != nil {
+		return handleError(err)
 	}
 
-	remote = append(remote, query.Command)
+	return nil
+}
 
-	var strategy []string
-
-	if query.Value != "" {
-		query.Value = u.connection.ClearSymbols(query.Value)
-		if query.Value == "" {
-			return nil
-		}
-
-		if query.UseEquality {
-			strategy = append(strategy, fmt.Sprintf("%s=%s", strings.Join(query.Keys, "."), query.Value))
-		} else {
-			strategy = append(strategy, strings.Join(query.Keys, "."), query.Value)
-		}
-	} else {
-		strategy = append(strategy, strings.Join(query.Keys, "."))
+func (u *Utility) CreateContext(ctx context.Context, path string, tt string) (string, error) {
+	if !validation.IsValidSection(path) {
+		return "", fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	}
+	if !validation.IsValidType(tt) {
+		return "", fmt.Errorf("%w, unusable type", ErrInvalidInput)
 	}
 
-	remote = append(remote, strategy...)
+	credentials := u.connection.Route()
 
+	remote := make([]string, 0, 4)
+	remote = append(remote,
+		u.binary,
+		"add",
+		path,
+		tt,
+	)
 	remote = u.connection.PrepareRemote(remote)
 
 	command := make([]string, 0, len(credentials)+len(remote))
@@ -151,8 +103,148 @@ func (u *Utility) buildRequest(query Query) []string {
 	command = append(command, remote...)
 
 	if len(command) < 2 {
+		return "", fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
+	}
+
+	result, err := u.execution.RunContext(ctx, command[0], command[1:]...)
+	if err != nil {
+		return "", handleError(err)
+	}
+
+	return result, nil
+}
+
+func (u *Utility) DeleteContext(ctx context.Context, path []string) error {
+	if !validation.IsValidPath(path) {
+		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(remote,
+		u.binary,
+		"delete",
+		strings.Join(path, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
+	}
+
+	_, err := u.execution.RunContext(ctx, command[0], command[1:]...)
+	if err != nil {
+		return handleError(err)
+	}
+
+	return nil
+}
+
+func (u *Utility) ChangeContext(ctx context.Context, command string, path []string, value string) error {
+	if strings.TrimSpace(command) == "" {
+		return fmt.Errorf("%w, unusable command", ErrInvalidInput)
+	}
+	if !validation.IsValidPath(path) {
+		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(
+		remote,
+		u.binary,
+		command,
+		fmt.Sprintf("%s=%s", strings.Join(path, "."), u.connection.ClearSymbols(value)),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	c := make([]string, 0, len(credentials)+len(remote))
+	c = append(c, credentials...)
+	c = append(c, remote...)
+
+	if len(c) < 2 {
+		return fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
+	}
+
+	_, err := u.execution.RunContext(ctx, c[0], c[1:]...)
+	if err != nil {
+		return handleError(err)
+	}
+
+	return nil
+}
+
+func (u *Utility) ViewContext(ctx context.Context, command string, path []string, delimit bool) (string, error) {
+	if strings.TrimSpace(command) == "" {
+		return "", fmt.Errorf("%w, unusable command", ErrInvalidInput)
+	}
+	if !validation.IsValidPath(path) {
+		return "", fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 5)
+	remote = append(remote, u.binary)
+
+	if delimit {
+		delimiter := u.connection.Delimit()
+		if delimiter != "" {
+			remote = append(remote, "-d", delimiter)
+		}
+	}
+
+	remote = append(remote,
+		command,
+		strings.Join(path, "."),
+	)
+
+	remote = u.connection.PrepareRemote(remote)
+
+	c := make([]string, 0, len(credentials)+len(remote))
+	c = append(c, credentials...)
+	c = append(c, remote...)
+
+	if len(c) < 2 {
+		return "", fmt.Errorf("%w, some parts are missing", ErrWrongQuery)
+	}
+
+	result, err := u.execution.RunContext(ctx, c[0], c[1:]...)
+	if err != nil {
+		return "", handleError(err)
+	}
+
+	return result, nil
+}
+
+func handleError(err error) error {
+	if err == nil {
 		return nil
 	}
 
-	return command
+	e := err.Error()
+
+	switch {
+	case errors.Is(err, execution.ErrInvalidInput) || errors.Is(err, execution.ErrConnectionImpossible):
+		return err
+	default:
+		switch {
+		case strings.Contains(e, "uci: Entry not found"):
+			return ErrNotExistingRecord
+		case strings.Contains(e, "uci: I/O error"):
+			return ErrRejectedOperation
+		case strings.Contains(e, "uci: Parse error"):
+			return ErrMalformedFile
+		case strings.Contains(e, "uci: Duplicate entry"):
+			return ErrDuplicateRecord
+		default:
+			return fmt.Errorf("%w: %w", ErrExecutionFailure, err)
+		}
+	}
 }
