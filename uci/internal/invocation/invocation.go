@@ -12,7 +12,7 @@ import (
 var (
 	ErrInvalidArgument = errors.New("invalid argument")
 	ErrNoCommand       = errors.New("no command")
-	ErrNoArguments     = errors.New("no command")
+	ErrNoArguments     = errors.New("no arguments")
 )
 
 type Invocation struct{}
@@ -38,15 +38,20 @@ func (i *Invocation) ProcessContext(ctx context.Context, command string, argumen
 
 	err := c.Run()
 	if err != nil {
-		var code int
 		var e error
+		var code int
 
 		xerr, ok := errors.AsType[*exec.ExitError](err)
 		if ok {
 			code = xerr.ExitCode()
 		}
 
-		e = errors.New(strings.TrimSpace(stderr.String()))
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
+			e = errors.New(message)
+		} else {
+			e = err
+		}
 
 		return "", code, e
 	}

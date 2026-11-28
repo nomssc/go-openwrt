@@ -389,7 +389,7 @@ func (u *UCI) ShowContext(ctx context.Context, path ...string) (Config, error) {
 
 	p := append([]string{u.target}, path...)
 
-	if !validation.IsValidPath(p) {
+	if len(p) > 2 || !validation.IsValidPath(p) {
 		return Config{}, fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
