@@ -1,8 +1,15 @@
+//                                   __   _
+//  ____ ___   ___   ___  ___  ____ / /_ (_)___   ___
+// / __// _ \ / _ \ / _ \/ -_)/ __// __// // _ \ / _ \
+// \__/ \___//_//_//_//_/\__/ \__/ \__//_/ \___//_//_/
+//
+
 package connection
 
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,29 +18,47 @@ import (
 	"strings"
 )
 
-type ConnectionDefault struct{}
+var ErrNotInitialized = errors.New("connection: not initialized")
 
-func NewConnectionDefault() *ConnectionDefault {
-	return &ConnectionDefault{}
+type ConnectionDefault struct {
+	authentic bool
 }
 
-func (c *ConnectionDefault) CloseContext(ctx context.Context) error {
+func NewConnectionDefault() *ConnectionDefault {
+	return &ConnectionDefault{
+		authentic: true,
+	}
+}
+
+func (c *ConnectionDefault) Close() error {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	return nil
 }
 
 func (c *ConnectionDefault) Route() []string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	return []string{}
 }
 
 func (c *ConnectionDefault) PrepareRemote(arguments []string) []string {
-	if len(arguments) == 0 {
-		return nil
+	if !c.authentic {
+		panic(ErrNotInitialized)
 	}
 
 	return arguments
 }
 
 func (c *ConnectionDefault) ClearSymbols(value string) string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	if strings.TrimSpace(value) == "" {
 		return ""
 	}
@@ -47,6 +72,10 @@ func (c *ConnectionDefault) ClearSymbols(value string) string {
 }
 
 func (c *ConnectionDefault) Delimit() string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	return "' '"
 }
 
@@ -58,7 +87,8 @@ type ConnectionSSH struct {
 	options []string
 	control string
 
-	binary string
+	binary    string
+	authentic bool
 }
 
 func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
@@ -87,41 +117,46 @@ func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH
 			"-T",
 		},
 
-		binary: "ssh",
+		binary:    "ssh",
+		authentic: true,
 	}
 }
 
-func (c *ConnectionSSH) CloseContext(ctx context.Context) error {
+func (c *ConnectionSSH) Close() error {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	if c.control == "" {
 		return nil
 	}
 
-	_ = os.Remove(c.control)
-
 	cmd := exec.CommandContext(
-		ctx,
+		context.Background(),
 		c.binary,
-		append(
-			[]string{
-				"-o", "BatchMode=yes",
-				"-o", "IdentitiesOnly=yes",
-				"-o", "StrictHostKeyChecking=accept-new",
-				"-o", "ConnectTimeout=5",
-				"-o", "LogLevel=ERROR",
-				"-o", "ControlPath=" + c.control,
-				"-O", "stop",
-				fmt.Sprintf("%s@%s", c.user, c.address),
-			},
-			"-p", strconv.Itoa(c.port),
-		)...,
+		"-o", "BatchMode=yes",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ConnectTimeout=5",
+		"-o", "LogLevel=ERROR",
+		"-o", "ControlPath="+c.control,
+		"-p", strconv.Itoa(c.port),
+		"-O", "exit",
+		fmt.Sprintf("%s@%s", c.user, c.address),
 	)
 
 	_ = cmd.Run()
+
+	_ = os.Remove(c.control)
 
 	return nil
 }
 
 func (c *ConnectionSSH) Route() []string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	credentials := make([]string, 0, len(c.options)+6)
 	credentials = append(credentials, c.binary)
 	credentials = append(credentials, c.options...)
@@ -131,6 +166,10 @@ func (c *ConnectionSSH) Route() []string {
 }
 
 func (c *ConnectionSSH) PrepareRemote(arguments []string) []string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	if len(arguments) == 0 {
 		return nil
 	}
@@ -145,6 +184,10 @@ func (c *ConnectionSSH) PrepareRemote(arguments []string) []string {
 }
 
 func (c *ConnectionSSH) ClearSymbols(value string) string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	if strings.TrimSpace(value) == "" {
 		return ""
 	}
@@ -155,5 +198,9 @@ func (c *ConnectionSSH) ClearSymbols(value string) string {
 }
 
 func (c *ConnectionSSH) Delimit() string {
+	if !c.authentic {
+		panic(ErrNotInitialized)
+	}
+
 	return `'\'' '\''`
 }

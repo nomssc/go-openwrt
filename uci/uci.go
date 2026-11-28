@@ -1,8 +1,7 @@
-//                           _
-//   ___ ____  ______ ______(_)
-//  / _ `/ _ \/___/ // / __/ /
-//  \_, /\___/    \_,_/\__/_/
-// /___/
+//              _
+//  __ __ ____ (_)
+// / // // __// /
+// \_,_/ \__//_/
 //
 
 package uci
@@ -11,232 +10,493 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nomssc/go-openwrt/uci/internal/utility"
+	"github.com/nomssc/go-openwrt/tools/connection"
+	"github.com/nomssc/go-openwrt/tools/validation"
+	"github.com/nomssc/go-openwrt/uci/internal/invocation"
 	"strings"
 )
 
 var (
-	ErrInvalidInput      = errors.New("invalid input")
-	ErrProcessingFailure = errors.New("processing failure")
-	ErrEmptyResult       = errors.New("empty result")
+	ErrNotInitialized = errors.New("uci: not initialized")
+
+	ErrInvalidArgument = errors.New("uci: invalid argument")
+	ErrMalformedPath   = errors.New("malformed path")
+	ErrMalformedType   = errors.New("malformed type")
+	ErrMalformedValue  = errors.New("malformed value")
+
+	ErrBrokenCommand = errors.New("uci: broken command")
+
+	ErrOutOfMemory      = errors.New("uci: out of memory")
+	ErrBadSyntax        = errors.New("uci: bad syntax")
+	ErrPermissionDenied = errors.New("uci: permission denied")
+	ErrDamagedFile      = errors.New("uci: damaged file")
+	ErrNotFound         = errors.New("uci: not found")
+
+	ErrNotInstalled          = errors.New("uci: not installed")
+	ErrConnectionUnavailable = errors.New("uci: connection unavailable")
+
+	ErrCantConvert = errors.New("uci: can't convert")
 )
 
-type Processor interface {
-	ManageContext(ctx context.Context, command string, path []string) error
-	CreateContext(ctx context.Context, path string, value string) (string, error)
-	DeleteContext(ctx context.Context, path []string) error
-	ChangeContext(ctx context.Context, command string, path []string, value string) error
-	ViewContext(ctx context.Context, command string, path []string, delimit bool) (string, error)
+type Invoker interface {
+	ProcessContext(ctx context.Context, command string, arguments ...string) (string, int, error)
 }
 
 type Connector interface {
-	CloseContext(ctx context.Context) error
+	Close() error
 	Route() []string
 	PrepareRemote(arguments []string) []string
 	ClearSymbols(value string) string
 	Delimit() string
 }
 
+type ConnectionDefault struct {
+	*connection.ConnectionDefault
+}
+
+func NewConnectionDefault() *ConnectionDefault {
+	return &ConnectionDefault{connection.NewConnectionDefault()}
+}
+
+type ConnectionSSH struct {
+	*connection.ConnectionSSH
+}
+
+func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
+	return &ConnectionSSH{connection.NewConnectionSSH(user, address, port, key)}
+}
+
 type UCI struct {
-	utility Processor
+	target string
+
+	invocation Invoker
 
 	connection Connector
 
-	target string
+	binary    string
+	authentic bool
 }
 
-func New(target string, connection Connector) *UCI {
+func Open(target string, connection Connector) *UCI {
 	uci := &UCI{
-		utility: utility.New(connection),
+		target: target,
+
+		invocation: invocation.New(),
 
 		connection: connection,
 
-		target: target,
+		binary:    "uci",
+		authentic: true,
 	}
 
 	return uci
 }
 
-func (u *UCI) CloseContext(ctx context.Context) error {
-	return u.connection.CloseContext(ctx)
+func (u *UCI) Close() error {
+	if !u.authentic {
+		return ErrNotInitialized
+	}
+
+	return u.connection.Close()
 }
 
 func (u *UCI) CommitContext(ctx context.Context, path ...string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if len(path) > 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return ErrNotInitialized
 	}
 
-	err := u.utility.ManageContext(ctx, "commit", append([]string{u.target}, path...))
+	p := append([]string{u.target}, path...)
+
+	if !validation.IsValidPath(p) {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(remote,
+		u.binary,
+		"commit",
+		strings.Join(p, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return ErrBrokenCommand
+	}
+
+	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return handleError(code, err)
 	}
 
 	return nil
 }
 
 func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if len(path) > 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return ErrNotInitialized
 	}
 
-	err := u.utility.ManageContext(ctx, "revert", append([]string{u.target}, path...))
+	p := append([]string{u.target}, path...)
+
+	if !validation.IsValidPath(p) {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(remote,
+		u.binary,
+		"revert",
+		strings.Join(p, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return ErrBrokenCommand
+	}
+
+	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return handleError(code, err)
 	}
 
 	return nil
 }
 
 func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
-	if strings.TrimSpace(u.target) == "" {
-		return "", fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if strings.TrimSpace(tt) == "" {
-		return "", fmt.Errorf("%w, unusable type", ErrInvalidInput)
+	if !u.authentic {
+		return "", ErrNotInitialized
 	}
 
-	raw, err := u.utility.CreateContext(ctx, u.target, tt)
+	if !validation.IsValidKey(u.target) {
+		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	if !validation.IsValidType(tt) {
+		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedType)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 4)
+	remote = append(remote,
+		u.binary,
+		"add",
+		u.target,
+		tt,
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return "", ErrBrokenCommand
+	}
+
+	raw, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return "", handleError(code, err)
 	}
 
-	name, ok := toValue(raw)
+	list, ok := toList(raw)
 	if !ok {
-		return "", fmt.Errorf("%w, no name received", ErrEmptyResult)
+		return "", ErrCantConvert
 	}
 
-	return strings.Join(name, ""), nil
+	return strings.Join(list, ""), nil
 }
 
 func (u *UCI) DeleteContext(ctx context.Context, path ...string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if len(path) > 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return ErrNotInitialized
 	}
 
-	err := u.utility.DeleteContext(ctx, append([]string{u.target}, path...))
+	p := append([]string{u.target}, path...)
+
+	if len(p) < 2 || !validation.IsValidPath(p) {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(remote,
+		u.binary,
+		"delete",
+		strings.Join(p, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return ErrBrokenCommand
+	}
+
+	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return handleError(code, err)
 	}
 
 	return nil
 }
 
 func (u *UCI) SetContext(ctx context.Context, value string, path ...string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
-	}
-	if len(path) == 0 || len(path) > 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return ErrNotInitialized
 	}
 
-	err := u.utility.ChangeContext(ctx, "set", append([]string{u.target}, path...), value)
+	p := append([]string{u.target}, path...)
+
+	if len(p) != 3 || !validation.IsValidPath(p) {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedValue)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(
+		remote,
+		u.binary,
+		"set",
+		fmt.Sprintf("%s=%s", strings.Join(p, "."), u.connection.ClearSymbols(value)),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return ErrBrokenCommand
+	}
+
+	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return handleError(code, err)
 	}
 
 	return nil
 }
 
 func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
-	}
-	if len(path) != 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return ErrNotInitialized
 	}
 
-	err := u.utility.ChangeContext(ctx, "add_list", append([]string{u.target}, path...), value)
+	p := append([]string{u.target}, path...)
+
+	if len(p) != 3 || !validation.IsValidPath(p) {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedValue)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(
+		remote,
+		u.binary,
+		"add_list",
+		fmt.Sprintf("%s=%s", strings.Join(p, "."), u.connection.ClearSymbols(value)),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return ErrBrokenCommand
+	}
+
+	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return handleError(code, err)
 	}
 
 	return nil
 }
 
 func (u *UCI) DeleteListContext(ctx context.Context, value string, path ...string) error {
-	if strings.TrimSpace(u.target) == "" {
-		return fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("%w, unusable value", ErrInvalidInput)
-	}
-	if len(path) != 2 {
-		return fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return ErrNotInitialized
 	}
 
-	err := u.utility.ChangeContext(ctx, "del_list", append([]string{u.target}, path...), value)
+	p := append([]string{u.target}, path...)
+
+	if len(p) != 3 || !validation.IsValidPath(p) {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedValue)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 3)
+	remote = append(
+		remote,
+		u.binary,
+		"del_list",
+		fmt.Sprintf("%s=%s", strings.Join(p, "."), u.connection.ClearSymbols(value)),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return ErrBrokenCommand
+	}
+
+	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return handleError(code, err)
 	}
 
 	return nil
 }
 
-func (u *UCI) ShowContext(ctx context.Context, path ...string) (Poly, error) {
-	if strings.TrimSpace(u.target) == "" {
-		return Poly{}, fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if len(path) > 2 {
-		return Poly{}, fmt.Errorf("%w, unusable path", ErrInvalidInput)
+func (u *UCI) ShowContext(ctx context.Context, path ...string) (Config, error) {
+	if !u.authentic {
+		return Config{}, ErrNotInitialized
 	}
 
-	raw, err := u.utility.ViewContext(ctx, "show", append([]string{u.target}, path...), false)
+	p := append([]string{u.target}, path...)
+
+	if !validation.IsValidPath(p) {
+		return Config{}, fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 5)
+	remote = append(remote,
+		u.binary,
+		"show",
+		strings.Join(p, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return Config{}, ErrBrokenCommand
+	}
+
+	raw, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return Poly{}, fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return Config{}, handleError(code, err)
 	}
 
-	poly, ok := toPoly(raw)
+	config, ok := toConfig(raw)
 	if !ok {
-		return Poly{}, fmt.Errorf("%w, no entries received", ErrEmptyResult)
+		return Config{}, ErrCantConvert
 	}
 
-	return poly, nil
+	return config, nil
 }
 
 func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) {
-	if strings.TrimSpace(u.target) == "" {
-		return nil, fmt.Errorf("%w, unusable target", ErrInvalidInput)
-	}
-	if len(path) == 0 || len(path) > 2 {
-		return nil, fmt.Errorf("%w, unusable path", ErrInvalidInput)
+	if !u.authentic {
+		return nil, ErrNotInitialized
 	}
 
-	raw, err := u.utility.ViewContext(ctx, "get", append([]string{u.target}, path...), false)
+	p := append([]string{u.target}, path...)
+
+	if len(p) < 2 || !validation.IsValidPath(p) {
+		return nil, fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
+	}
+
+	credentials := u.connection.Route()
+
+	remote := make([]string, 0, 5)
+	remote = append(remote,
+		u.binary,
+		"-d", u.connection.Delimit(),
+		"get",
+		strings.Join(p, "."),
+	)
+	remote = u.connection.PrepareRemote(remote)
+
+	command := make([]string, 0, len(credentials)+len(remote))
+	command = append(command, credentials...)
+	command = append(command, remote...)
+
+	if len(command) < 2 {
+		return nil, ErrBrokenCommand
+	}
+
+	raw, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrProcessingFailure, err)
+		return nil, handleError(code, err)
 	}
 
-	switch len(path) {
-	case 1:
+	switch len(p) {
+	case 2:
 		tt, ok := toType(raw)
 		if !ok {
-			return nil, fmt.Errorf("%w, no type received", ErrEmptyResult)
+			return nil, ErrCantConvert
 		}
 
 		return []string{tt}, nil
-	case 2:
-		value, ok := toValue(raw)
+	default:
+		list, ok := toList(raw)
 		if !ok {
-			return nil, fmt.Errorf("%w, no value received", ErrEmptyResult)
+			return nil, ErrCantConvert
 		}
 
-		return value, nil
+		return list, nil
 	}
+}
 
-	return nil, nil
+func handleError(code int, err error) error {
+	switch {
+	case strings.Contains(err.Error(), "uci: Out of memory"):
+		return ErrOutOfMemory
+	case strings.Contains(err.Error(), "uci: Invalid argument"):
+		return ErrBadSyntax
+	case strings.Contains(err.Error(), "uci: I/O error"):
+		return ErrPermissionDenied
+	case strings.Contains(err.Error(), "uci: Parse error"):
+		return ErrDamagedFile
+	case strings.Contains(err.Error(), "uci: Entry not found"):
+		return ErrNotFound
+	default:
+		switch code {
+		case 127:
+			return ErrNotInstalled
+		case 255:
+			return ErrConnectionUnavailable
+		}
+
+		return fmt.Errorf("uci: %w", err)
+	}
 }
