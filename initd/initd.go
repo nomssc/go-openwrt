@@ -1,9 +1,11 @@
-//    _        _  __        __
-//   (_)___   (_)/ /_   ___/ /
-//  / // _ \ / // __/_ / _  /
+//	  _        _  __        __
+//	 (_)___   (_)/ /_   ___/ /
+//	/ // _ \ / // __/_ / _  /
 // /_//_//_//_/ \__/(_)\_,_/
-//
 
+// Package initd controls services on an OpenWrt device through their
+// /etc/init.d scripts. An InitD value is bound to a single service and exposes
+// the start, stop, restart, enable, and disable actions.
 package initd
 
 import (
@@ -17,43 +19,68 @@ import (
 )
 
 var (
+	// ErrNotInitialized is reported when an InitD that was not created with
+	// Open is used.
 	ErrNotInitialized = errors.New("init.d: not initialized")
 
+	// ErrInvalidArgument is reported when a service name fails validation.
 	ErrInvalidArgument = errors.New("init.d: invalid argument")
-	ErrMalformedPath   = errors.New("malformed path")
 
+	// ErrMalformedPath is reported alongside ErrInvalidArgument when the
+	// service name contains characters outside the accepted set.
+	ErrMalformedPath = errors.New("malformed path")
+
+	// ErrBrokenCommand is reported when no command could be assembled.
 	ErrBrokenCommand = errors.New("init.d: broken command")
 
-	ErrNotInstalled          = errors.New("init.d: not installed")
+	// ErrNotInstalled is reported when the init.d script does not exist on the
+	// device.
+	ErrNotInstalled = errors.New("init.d: not installed")
+
+	// ErrConnectionUnavailable is reported when the device cannot be reached.
 	ErrConnectionUnavailable = errors.New("init.d: connection unavailable")
 )
 
+// Invoker runs a command and returns its exit code and any error. The
+// production implementation executes the command through os/exec.
 type Invoker interface {
 	ProcessContext(ctx context.Context, command string, arguments ...string) (int, error)
 }
 
+// Connector describes the transport an InitD uses to reach the device. It is
+// satisfied by the ConnectionDefault and ConnectionSSH adapters below.
 type Connector interface {
 	Close() error
 	Route() []string
 	PrepareRemote(arguments []string) []string
 }
 
+// ConnectionDefault adapts the local connection from the connection package to
+// the Connector interface.
 type ConnectionDefault struct {
 	*connection.ConnectionDefault
 }
 
+// NewConnectionDefault returns an InitD connection that runs commands on the
+// local machine.
 func NewConnectionDefault() *ConnectionDefault {
 	return &ConnectionDefault{connection.NewConnectionDefault()}
 }
 
+// ConnectionSSH adapts the SSH connection from the connection package to the
+// Connector interface.
 type ConnectionSSH struct {
 	*connection.ConnectionSSH
 }
 
+// NewConnectionSSH returns an InitD connection that runs commands on the device
+// at address over SSH as user, authenticating with the private key at key.
 func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
 	return &ConnectionSSH{connection.NewConnectionSSH(user, address, port, key)}
 }
 
+// InitD controls a single OpenWrt service through its /etc/init.d script. Use
+// Open to create one and Close to release its connection.
 type InitD struct {
 	target string
 
@@ -65,6 +92,8 @@ type InitD struct {
 	authentic bool
 }
 
+// Open returns an InitD bound to the service named target, such as "passwall",
+// and to the given connection.
 func Open(target string, connection Connector) *InitD {
 	initd := &InitD{
 		target: target,
@@ -80,6 +109,8 @@ func Open(target string, connection Connector) *InitD {
 	return initd
 }
 
+// Close releases the connection held by the InitD. The InitD must not be used
+// after Close returns.
 func (i *InitD) Close() error {
 	if !i.authentic {
 		return ErrNotInitialized
@@ -88,6 +119,7 @@ func (i *InitD) Close() error {
 	return i.connection.Close()
 }
 
+// StartContext starts the service.
 func (i *InitD) StartContext(ctx context.Context) error {
 	if !i.authentic {
 		return ErrNotInitialized
@@ -120,6 +152,7 @@ func (i *InitD) StartContext(ctx context.Context) error {
 	return nil
 }
 
+// StopContext stops the service.
 func (i *InitD) StopContext(ctx context.Context) error {
 	if !i.authentic {
 		return ErrNotInitialized
@@ -152,6 +185,7 @@ func (i *InitD) StopContext(ctx context.Context) error {
 	return nil
 }
 
+// RestartContext restarts the service.
 func (i *InitD) RestartContext(ctx context.Context) error {
 	if !i.authentic {
 		return ErrNotInitialized
@@ -184,6 +218,7 @@ func (i *InitD) RestartContext(ctx context.Context) error {
 	return nil
 }
 
+// EnableContext enables the service so it starts automatically on boot.
 func (i *InitD) EnableContext(ctx context.Context) error {
 	if !i.authentic {
 		return ErrNotInitialized
@@ -216,6 +251,8 @@ func (i *InitD) EnableContext(ctx context.Context) error {
 	return nil
 }
 
+// DisableContext disables the service so it no longer starts automatically on
+// boot.
 func (i *InitD) DisableContext(ctx context.Context) error {
 	if !i.authentic {
 		return ErrNotInitialized
