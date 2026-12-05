@@ -12,7 +12,11 @@
 </h6>
 
 <h6 align="center">
-  <a href="https://github.com/nomssc/go-openwrt/releases/latest"><img src="https://img.shields.io/github/v/release/nomssc/go-openwrt?colorA=F1F1F3&colorB=37383F&style=for-the-badge"></a>
+	<a href="https://github.com/nomssc/go-openwrt/actions/workflows/ci.yaml"><img src="https://img.shields.io/github/actions/workflow/status/nomssc/go-openwrt/ci.yaml?branch=main&label=tests&colorA=FBCC9B&colorB=5BD6EC&style=for-the-badge"></a>
+</h6>
+
+<h6 align="center">
+	<a href="LICENSE"><img src="https://img.shields.io/static/v1.svg?style=for-the-badge&label=License&message=MIT&logoColor=d9e0ee&colorA=F1F1F3&colorB=37383F"/></a>
 </h6>
 
 &nbsp;
@@ -21,11 +25,13 @@
   OpenWrt is configured and controlled through small command-line tools. Automating them from Go usually means hand-building command strings, quoting arguments for a remote shell, and parsing text output. It's easy to get wrong and tedious to repeat. This package wraps those tools in a typed, tested Go API. The library does not use cgo or libuci. It runs the real binaries on the device, so it behaves like the tools you already know. Each tool takes a connection that decides where commands run.
 </p>
 
-&nbsp;
-
 <p align="center">
   Try it yourself!
 </p>
+
+&nbsp;
+
+---
 
 &nbsp;
 
@@ -177,10 +183,12 @@ Contributions are welcome, whether it's a bug report, an idea, a documentation f
 
 &nbsp;
 
+---
+
+&nbsp;
+
 <p align="center">
 	Copyright &copy; 2026
 </p>
 
-<p align="center">
-	<a href="LICENSE"><img src="https://img.shields.io/static/v1.svg?style=for-the-badge&label=License&message=MIT&logoColor=d9e0ee&colorA=F1F1F3&colorB=37383F"/></a>
-</p>
+&nbsp;
