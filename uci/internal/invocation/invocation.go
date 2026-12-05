@@ -41,8 +41,9 @@ func (i *Invocation) ProcessContext(ctx context.Context, command string, argumen
 		var e error
 		var code int
 
-		xerr, ok := errors.AsType[*exec.ExitError](err)
-		if ok {
+		var xerr *exec.ExitError
+
+		if errors.As(err, &xerr) {
 			code = xerr.ExitCode()
 		}
 

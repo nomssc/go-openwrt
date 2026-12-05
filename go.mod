@@ -1,6 +1,6 @@
 module github.com/nomssc/go-openwrt
 
-go 1.27.4
+go 1.22
 
 require github.com/stretchr/testify v1.12.1
 
