@@ -31,13 +31,9 @@
 
 &nbsp;
 
----
-
-&nbsp;
-
 ### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Droplet.png" alt="Droplet" width="20"/> Prerequisites
  
-- Go 1.27.4+.
+- Go 1.22+.
 - A router running under OpenWrt.
 
 <details>
@@ -180,10 +176,6 @@ Contributions are welcome, whether it's a bug report, an idea, a documentation f
 ### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/People/Man%20Zombie.png" alt="Man Zombie" width="20"/> Author
 
 [@nomssc](https://github.com/nomssc)
-
-&nbsp;
-
----
 
 &nbsp;
 
