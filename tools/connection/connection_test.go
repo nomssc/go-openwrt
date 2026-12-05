@@ -29,7 +29,9 @@ func Test_ConnectionDefault_Route_Unit(t *testing.T) {
 	require.Equal(t, []string{}, got)
 
 	// A route is a fresh list on every call.
-	got = append(got, "mutated")
+	mutated := append(got, "mutated")
+
+	require.Equal(t, []string{"mutated"}, mutated)
 	require.Equal(t, []string{}, c.Route())
 }
 

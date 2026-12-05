@@ -2,8 +2,9 @@ package uci
 
 import (
 	"bytes"
-	"github.com/nomssc/go-openwrt/tools/validation"
 	"strings"
+
+	"github.com/nomssc/go-openwrt/tools/validation"
 )
 
 func toConfig(raw string) (Config, bool) {
@@ -92,7 +93,7 @@ func toConfig(raw string) (Config, bool) {
 
 			replaced := false
 
-			for i, _ := range options {
+			for i := range options {
 				if options[i].name == option.name {
 					options[i] = option
 					replaced = true
