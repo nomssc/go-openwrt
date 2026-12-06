@@ -58,7 +58,7 @@
 
 **go-openwrt** currently provides two tools, each in its own package. Find out more about each below!
 
-#### [UCI](https://pkg.go.dev/github.com/nomssc/go-openwrt/uci)
+#### [uci](https://pkg.go.dev/github.com/nomssc/go-openwrt/uci)
  
 Package **uci** reads and writes OpenWrt's [Unified Configuration Interface](https://openwrt.org/docs/guide-user/base-system/uci). A `UCI` value is bound to one configuration, such as `network` or `firewall`, and runs the UCI binary through a `Connector`, either locally or over SSH. Output from `show` and get is parsed into the `Config`, `Section`, and `Option` models.
 
@@ -117,7 +117,7 @@ func main() {
 }
 ```
 
-#### [Init.D](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd)
+#### [initd](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd)
  
 Package **initd** controls services on an OpenWrt device through their [/etc/init.d scripts](https://openwrt.org/docs/techref/initscripts). An `InitD` value is bound to a single service and exposes the `start`, `stop`, `restart`, `enable`, and `disable` action.
 
