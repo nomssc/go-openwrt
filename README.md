@@ -12,10 +12,7 @@
 </h6>
 
 <h6 align="center">
-	<a href="https://github.com/nomssc/go-openwrt/actions/workflows/ci.yaml"><img src="https://img.shields.io/github/actions/workflow/status/nomssc/go-openwrt/ci.yaml?branch=main&label=tests&colorA=FBCC9B&colorB=5BD6EC&style=for-the-badge"></a>
-</h6>
-
-<h6 align="center">
+	<a href="https://github.com/nomssc/go-openwrt/releases/latest"><img src="https://img.shields.io/github/v/release/nomssc/go-openwrt?colorA=F1F1F3&colorB=37383F&style=for-the-badge"></a>
 	<a href="LICENSE"><img src="https://img.shields.io/static/v1.svg?style=for-the-badge&label=License&message=MIT&logoColor=d9e0ee&colorA=F1F1F3&colorB=37383F"/></a>
 </h6>
 
@@ -62,12 +59,13 @@
  
 Package **uci** reads and writes OpenWrt's [Unified Configuration Interface](https://openwrt.org/docs/guide-user/base-system/uci). A `UCI` value is bound to one configuration, such as `network` or `firewall`, and runs the UCI binary through a `Connector`, either locally or over SSH. Output from `show` and get is parsed into the `Config`, `Section`, and `Option` models.
 
-Install the package:
 ```sh
 go get github.com/nomssc/go-openwrt/uci
 ```
+ 
+<details>
+  <summary>Usage</summary>
 
-Then use it:
 ```go
 package main
  
@@ -116,17 +114,20 @@ func main() {
 	}
 }
 ```
+  
+</details>
 
 #### [initd](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd)
  
 Package **initd** controls services on an OpenWrt device through their [/etc/init.d scripts](https://openwrt.org/docs/techref/initscripts). An `InitD` value is bound to a single service and exposes the `start`, `stop`, `restart`, `enable`, and `disable` action.
 
-Install the package:
 ```sh
 go get github.com/nomssc/go-openwrt/initd
 ```
 
-Then use it:
+<details>
+  <summary>Usage</summary>
+
 ```go
 package main
  
@@ -160,6 +161,8 @@ func main() {
 	}
 }
 ```
+  
+</details>
 
 &nbsp;
 
