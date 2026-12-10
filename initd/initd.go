@@ -67,9 +67,9 @@ type SSH struct {
 	*rpc.SSH
 }
 
-// NewRPCSSH connects to an OpenWrt device over SSH and returns a caller bound to
+// NewSSH connects to an OpenWrt device over SSH and returns a caller bound to
 // it. The caller must be closed when no longer needed.
-func NewRPCSSH(config SSHConfig) (*SSH, error) {
+func NewSSH(config SSHConfig) (*SSH, error) {
 	r, err := rpc.NewSSH(rpc.SSHConfig{
 		User: config.User,
 		Host: config.Host,
