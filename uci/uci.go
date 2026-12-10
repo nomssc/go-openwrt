@@ -4,9 +4,9 @@
 // \_,_/ \__//_/
 
 // Package uci reads and writes OpenWrt's Unified Configuration Interface.
-// A UCI value is bound to one configuration, such as "network" or "firewall",
-// and runs the uci binary through a Caller, either locally or over SSH.
-// Output from show and get is parsed into the Config, Section, and Option
+// A [UCI] value is bound to one configuration, such as "network" or "firewall",
+// and runs the uci binary through a [Caller], either locally or over SSH.
+// Output from show and get is parsed into the [Config], [Section], and [Option]
 // models.
 package uci
 
@@ -61,27 +61,43 @@ var (
 	ErrCantConvert = errors.New("uci: can't convert")
 )
 
+// Caller runs an external command and returns its trimmed standard output.
+// QueryContext must stop the command and wrap [context.Context.Err] when ctx is
+// done. Implementations must be safe for concurrent use.
 type Caller interface {
 	Query(command string, arguments []string) (string, error)
 	QueryContext(ctx context.Context, command string, arguments []string) (string, error)
 	Close() error
 }
 
+// SSHConfig configures an [SSH] caller.
 type SSHConfig struct {
+	// User is the remote login name.
 	User string
+	// Host is the remote host or IP address.
 	Host string
+	// Port is the remote TCP port.
 	Port string
+
+	// Auth lists the authentication methods offered to the server.
 	Auth []ssh.AuthMethod
 
+	// Callback verifies the server host key. It must not be nil.
 	Callback ssh.HostKeyCallback
 
+	// Timeout bounds the initial TCP dial.
 	Timeout time.Duration
 }
 
+// SSH is a [Caller] that runs uci commands over an SSH connection. It is safe
+// for concurrent use and must be closed with [rpc.SSH.Close] when no longer
+// needed.
 type SSH struct {
 	*rpc.SSH
 }
 
+// NewRPCSSH connects to an OpenWrt device over SSH and returns a caller bound to
+// it. The caller must be closed when no longer needed.
 func NewRPCSSH(config SSHConfig) (*SSH, error) {
 	r, err := rpc.NewSSH(rpc.SSHConfig{
 		User: config.User,
@@ -100,12 +116,16 @@ func NewRPCSSH(config SSHConfig) (*SSH, error) {
 	return &SSH{SSH: r}, nil
 }
 
+// UCI reads and writes one configuration through a [Caller]. It is safe for
+// concurrent use when the underlying caller is.
 type UCI struct {
 	target string
 
 	remote Caller
 }
 
+// New returns a [UCI] bound to target, such as "network". If no caller is
+// supplied, the local [rpc.Default] is used.
 func New(target string, remote ...Caller) *UCI {
 	var r Caller
 

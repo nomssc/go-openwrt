@@ -9,6 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	return ctx
+}
+
 type call struct {
 	command   string
 	arguments []string
@@ -129,7 +138,7 @@ func Test_InitD_Unit(t *testing.T) {
 			fake := &fakeCaller{err: tt.callerErr}
 			i := Open(tt.target, fake)
 
-			err := tt.run(t.Context(), i)
+			err := tt.run(testContext(t), i)
 
 			if len(tt.wantErrIs) != 0 {
 				for _, target := range tt.wantErrIs {

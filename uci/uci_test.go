@@ -9,6 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	return ctx
+}
+
 type call struct {
 	command   string
 	arguments []string
@@ -59,54 +68,54 @@ func Test_UCI_Unit(t *testing.T) {
 		// valid calls
 		{
 			name:     "commit whole configuration",
-			run:      func(t *testing.T, u *UCI) error { return u.CommitContext(t.Context()) },
+			run:      func(t *testing.T, u *UCI) error { return u.CommitContext(testContext(t)) },
 			wantArgs: []string{"commit", "network"},
 		},
 		{
 			name:     "commit section",
-			run:      func(t *testing.T, u *UCI) error { return u.CommitContext(t.Context(), "lan") },
+			run:      func(t *testing.T, u *UCI) error { return u.CommitContext(testContext(t), "lan") },
 			wantArgs: []string{"commit", "network.lan"},
 		},
 		{
 			name:     "revert whole configuration",
-			run:      func(t *testing.T, u *UCI) error { return u.RevertContext(t.Context()) },
+			run:      func(t *testing.T, u *UCI) error { return u.RevertContext(testContext(t)) },
 			wantArgs: []string{"revert", "network"},
 		},
 		{
 			name:     "revert section",
-			run:      func(t *testing.T, u *UCI) error { return u.RevertContext(t.Context(), "lan") },
+			run:      func(t *testing.T, u *UCI) error { return u.RevertContext(testContext(t), "lan") },
 			wantArgs: []string{"revert", "network.lan"},
 		},
 		{
 			name:     "delete section",
-			run:      func(t *testing.T, u *UCI) error { return u.DeleteContext(t.Context(), "lan") },
+			run:      func(t *testing.T, u *UCI) error { return u.DeleteContext(testContext(t), "lan") },
 			wantArgs: []string{"delete", "network.lan"},
 		},
 		{
 			name: "set option",
 			run: func(t *testing.T, u *UCI) error {
-				return u.SetContext(t.Context(), "static", "lan", "proto")
+				return u.SetContext(testContext(t), "static", "lan", "proto")
 			},
 			wantArgs: []string{"set", "network.lan.proto=static"},
 		},
 		{
 			name: "add list value",
 			run: func(t *testing.T, u *UCI) error {
-				return u.AddListContext(t.Context(), "1.1.1.1", "lan", "dns")
+				return u.AddListContext(testContext(t), "1.1.1.1", "lan", "dns")
 			},
 			wantArgs: []string{"add_list", "network.lan.dns=1.1.1.1"},
 		},
 		{
 			name: "delete list value",
 			run: func(t *testing.T, u *UCI) error {
-				return u.DeleteListContext(t.Context(), "1.1.1.1", "lan", "dns")
+				return u.DeleteListContext(testContext(t), "1.1.1.1", "lan", "dns")
 			},
 			wantArgs: []string{"del_list", "network.lan.dns=1.1.1.1"},
 		},
 		{
 			name: "add anonymous section",
 			run: func(t *testing.T, u *UCI) error {
-				name, err := u.AddContext(t.Context(), "rule")
+				name, err := u.AddContext(testContext(t), "rule")
 				require.Equal(t, "cfg0a1b2", name)
 
 				return err
@@ -118,56 +127,56 @@ func Test_UCI_Unit(t *testing.T) {
 		{
 			name: "commit rejects an invalid path",
 			run: func(t *testing.T, u *UCI) error {
-				return u.CommitContext(t.Context(), "la-n")
+				return u.CommitContext(testContext(t), "la-n")
 			},
 			wantErr: ErrMalformedPath,
 		},
 		{
 			name: "revert rejects an invalid path",
 			run: func(t *testing.T, u *UCI) error {
-				return u.RevertContext(t.Context(), "la-n")
+				return u.RevertContext(testContext(t), "la-n")
 			},
 			wantErr: ErrMalformedPath,
 		},
 		{
 			name: "delete requires a path beyond the configuration",
 			run: func(t *testing.T, u *UCI) error {
-				return u.DeleteContext(t.Context())
+				return u.DeleteContext(testContext(t))
 			},
 			wantErr: ErrMalformedPath,
 		},
 		{
 			name: "set requires a section and an option",
 			run: func(t *testing.T, u *UCI) error {
-				return u.SetContext(t.Context(), "static", "lan")
+				return u.SetContext(testContext(t), "static", "lan")
 			},
 			wantErr: ErrMalformedPath,
 		},
 		{
 			name: "set rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
-				return u.SetContext(t.Context(), " ", "lan", "proto")
+				return u.SetContext(testContext(t), " ", "lan", "proto")
 			},
 			wantErr: ErrMalformedValue,
 		},
 		{
 			name: "add list rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
-				return u.AddListContext(t.Context(), "", "lan", "dns")
+				return u.AddListContext(testContext(t), "", "lan", "dns")
 			},
 			wantErr: ErrMalformedValue,
 		},
 		{
 			name: "delete list rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
-				return u.DeleteListContext(t.Context(), "\t", "lan", "dns")
+				return u.DeleteListContext(testContext(t), "\t", "lan", "dns")
 			},
 			wantErr: ErrMalformedValue,
 		},
 		{
 			name: "add rejects an invalid type",
 			run: func(t *testing.T, u *UCI) error {
-				_, err := u.AddContext(t.Context(), "ru-le")
+				_, err := u.AddContext(testContext(t), "ru-le")
 
 				return err
 			},
@@ -177,7 +186,7 @@ func Test_UCI_Unit(t *testing.T) {
 			name:   "add rejects an invalid target",
 			target: "net-work",
 			run: func(t *testing.T, u *UCI) error {
-				_, err := u.AddContext(t.Context(), "rule")
+				_, err := u.AddContext(testContext(t), "rule")
 
 				return err
 			},
@@ -186,7 +195,7 @@ func Test_UCI_Unit(t *testing.T) {
 		{
 			name: "show rejects a path deeper than a section",
 			run: func(t *testing.T, u *UCI) error {
-				_, err := u.ShowContext(t.Context(), "lan", "proto", "extra")
+				_, err := u.ShowContext(testContext(t), "lan", "proto", "extra")
 
 				return err
 			},
@@ -195,7 +204,7 @@ func Test_UCI_Unit(t *testing.T) {
 		{
 			name: "get requires a path beyond the configuration",
 			run: func(t *testing.T, u *UCI) error {
-				_, err := u.GetContext(t.Context())
+				_, err := u.GetContext(testContext(t))
 
 				return err
 			},
@@ -280,7 +289,7 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 			fake := &fakeCaller{stdout: tt.stdout, err: tt.err}
 			u := New("network", fake)
 
-			config, err := u.ShowContext(t.Context())
+			config, err := u.ShowContext(testContext(t))
 
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
@@ -347,7 +356,7 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 			fake := &fakeCaller{stdout: tt.stdout}
 			u := New("network", fake)
 
-			got, err := u.GetContext(t.Context(), tt.path...)
+			got, err := u.GetContext(testContext(t), tt.path...)
 
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)

@@ -9,6 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	return ctx
+}
+
 // shellPath returns the path to a POSIX shell, skipping the test when none is
 // available.
 func shellPath(t *testing.T) string {
@@ -80,7 +89,7 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctx := t.Context()
+			ctx := testContext(t)
 
 			if tt.cancel {
 				cancelled, cancel := context.WithCancel(ctx)

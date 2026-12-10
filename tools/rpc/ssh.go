@@ -16,21 +16,33 @@ const (
 	protocol = "tcp"
 )
 
+// SSHConfig configures an [SSH] transport.
 type SSHConfig struct {
+	// User is the remote login name.
 	User string
+	// Host is the remote host or IP address.
 	Host string
+	// Port is the remote TCP port.
 	Port string
+
+	// Auth lists the authentication methods offered to the server.
 	Auth []ssh.AuthMethod
 
+	// Callback verifies the server host key. It must not be nil.
 	Callback ssh.HostKeyCallback
 
+	// Timeout bounds the initial TCP dial.
 	Timeout time.Duration
 }
 
+// SSH runs commands over a single SSH connection. It is safe for concurrent use
+// and must be closed with [SSH.Close] when no longer needed.
 type SSH struct {
 	c *ssh.Client
 }
 
+// NewSSH connects to the configured server and returns a transport bound to it.
+// The connection stays open until [SSH.Close] is called.
 func NewSSH(config SSHConfig) (*SSH, error) {
 	client, err := ssh.Dial(
 		protocol,
@@ -49,10 +61,14 @@ func NewSSH(config SSHConfig) (*SSH, error) {
 	return &SSH{c: client}, nil
 }
 
+// Query runs command with arguments and returns its trimmed standard output.
 func (s *SSH) Query(command string, arguments []string) (string, error) {
 	return s.QueryContext(context.Background(), command, arguments)
 }
 
+// QueryContext runs command with arguments and returns its trimmed standard
+// output. The command is killed when ctx is done, in which case the returned
+// error wraps [context.Context.Err].
 func (s *SSH) QueryContext(ctx context.Context, command string, arguments []string) (string, error) {
 	if strings.TrimSpace(command) == "" {
 		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrEmptyCommand)
@@ -121,6 +137,7 @@ func buildCommand(command string, arguments []string) string {
 	return b.String()
 }
 
+// Close closes the underlying SSH connection.
 func (s *SSH) Close() error {
 	err := s.c.Close()
 	if err != nil {

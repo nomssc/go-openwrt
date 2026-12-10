@@ -4,8 +4,9 @@
 // /_//_//_//_/ \__/(_)\_,_/
 
 // Package initd controls services on an OpenWrt device through their
-// /etc/init.d scripts. An InitD value is bound to a single service and exposes
-// the start, stop, restart, enable, and disable actions.
+// /etc/init.d scripts. An [InitD] value is bound to a single service,
+// such as "network" or "firewall", and runs the uci binary through a
+// [Caller], either locally or over SSH.
 package initd
 
 import (
@@ -31,27 +32,43 @@ var (
 	ErrMalformedPath = errors.New("malformed path")
 )
 
+// Caller runs an external command and returns its trimmed standard output.
+// QueryContext must stop the command and wrap [context.Context.Err] when ctx is
+// done. Implementations must be safe for concurrent use.
 type Caller interface {
 	Query(command string, arguments []string) (string, error)
 	QueryContext(ctx context.Context, command string, arguments []string) (string, error)
 	Close() error
 }
 
+// SSHConfig configures an [SSH] caller.
 type SSHConfig struct {
+	// User is the remote login name.
 	User string
+	// Host is the remote host or IP address.
 	Host string
+	// Port is the remote TCP port.
 	Port string
+
+	// Auth lists the authentication methods offered to the server.
 	Auth []ssh.AuthMethod
 
+	// Callback verifies the server host key. It must not be nil.
 	Callback ssh.HostKeyCallback
 
+	// Timeout bounds the initial TCP dial.
 	Timeout time.Duration
 }
 
+// SSH is a [Caller] that controls init.d services over an SSH connection. It is
+// safe for concurrent use and must be closed with [rpc.SSH.Close] when no
+// longer needed.
 type SSH struct {
 	*rpc.SSH
 }
 
+// NewRPCSSH connects to an OpenWrt device over SSH and returns a caller bound to
+// it. The caller must be closed when no longer needed.
 func NewRPCSSH(config SSHConfig) (*SSH, error) {
 	r, err := rpc.NewSSH(rpc.SSHConfig{
 		User: config.User,
