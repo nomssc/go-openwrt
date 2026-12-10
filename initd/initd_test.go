@@ -136,7 +136,7 @@ func Test_InitD_Unit(t *testing.T) {
 			t.Parallel()
 
 			fake := &fakeCaller{err: tt.callerErr}
-			i := Open(tt.target, fake)
+			i := New(tt.target, fake)
 
 			err := tt.run(testContext(t), i)
 
@@ -171,7 +171,7 @@ func Test_Open_Unit(t *testing.T) {
 	t.Run("defaults to the local caller", func(t *testing.T) {
 		t.Parallel()
 
-		_, ok := Open("passwall").remote.(*rpc.Default)
+		_, ok := New("passwall").remote.(*rpc.Default)
 		require.True(t, ok)
 	})
 
@@ -180,7 +180,7 @@ func Test_Open_Unit(t *testing.T) {
 
 		fake := &fakeCaller{}
 
-		require.Equal(t, fake, Open("passwall", fake).remote)
+		require.Equal(t, fake, New("passwall", fake).remote)
 	})
 }
 
@@ -192,7 +192,7 @@ func Test_InitD_Close_Unit(t *testing.T) {
 
 		fake := &fakeCaller{}
 
-		require.NoError(t, Open("passwall", fake).Close())
+		require.NoError(t, New("passwall", fake).Close())
 		require.True(t, fake.closed)
 	})
 
@@ -201,6 +201,6 @@ func Test_InitD_Close_Unit(t *testing.T) {
 
 		boom := errors.New("boom")
 
-		require.ErrorIs(t, Open("passwall", &fakeCaller{err: boom}).Close(), boom)
+		require.ErrorIs(t, New("passwall", &fakeCaller{err: boom}).Close(), boom)
 	})
 }

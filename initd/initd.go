@@ -95,9 +95,9 @@ type InitD struct {
 	remote Caller
 }
 
-// Open returns an InitD bound to the service named target, such as "passwall",
+// New returns an InitD bound to the service named target, such as "passwall",
 // and to the given connection.
-func Open(target string, remote ...Caller) *InitD {
+func New(target string, remote ...Caller) *InitD {
 	var r Caller
 
 	if len(remote) != 0 {
