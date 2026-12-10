@@ -4,9 +4,9 @@
 // \_,_/ \__//_/
 
 // Package uci reads and writes OpenWrt's Unified Configuration Interface.
-// A UCI value is bound to one configuration, such as "network" or "firewall",
-// and runs the uci binary through a Connector, either locally or over SSH.
-// Output from show and get is parsed into the Config, Section, and Option
+// A [UCI] value is bound to one configuration, such as "network" or "firewall",
+// and runs the uci binary through a [Caller], either locally or over SSH.
+// Output from show and get is parsed into the [Config], [Section], and [Option]
 // models.
 package uci
 
@@ -15,17 +15,19 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
-	"github.com/nomssc/go-openwrt/tools/connection"
+	"github.com/nomssc/go-openwrt/tools/rpc"
 	"github.com/nomssc/go-openwrt/tools/validation"
-	"github.com/nomssc/go-openwrt/uci/internal/invocation"
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	binary    = "uci"
+	delimiter = "\x1f"
 )
 
 var (
-	// ErrNotInitialized is reported when a UCI that was not created with
-	// Open is used.
-	ErrNotInitialized = errors.New("uci: not initialized")
-
 	// ErrInvalidArgument is reported when an argument fails validation before
 	// uci is invoked.
 	ErrInvalidArgument = errors.New("uci: invalid argument")
@@ -39,10 +41,6 @@ var (
 	// ErrMalformedValue is reported alongside ErrInvalidArgument when a value is
 	// empty or whitespace only.
 	ErrMalformedValue = errors.New("malformed value")
-
-	// ErrBrokenCommand is reported when the connection and arguments do not form
-	// a runnable command.
-	ErrBrokenCommand = errors.New("uci: broken command")
 
 	// ErrOutOfMemory is reported when uci runs out of memory.
 	ErrOutOfMemory = errors.New("uci: out of memory")
@@ -58,134 +56,125 @@ var (
 	// option does not exist.
 	ErrNotFound = errors.New("uci: not found")
 
-	// ErrNotInstalled is reported when the uci binary is not installed on the
-	// device.
-	ErrNotInstalled = errors.New("uci: not installed")
-	// ErrConnectionUnavailable is reported when the device cannot be reached over
-	// the connection.
-	ErrConnectionUnavailable = errors.New("uci: connection unavailable")
-
 	// ErrCantConvert is reported when uci output cannot be parsed into the
 	// expected model.
 	ErrCantConvert = errors.New("uci: can't convert")
 )
 
-// Invoker runs a command and returns its standard output, exit code, and any
-// error. The production implementation executes the command through os/exec.
-type Invoker interface {
-	ProcessContext(ctx context.Context, command string, arguments ...string) (string, int, error)
-}
-
-// Connector describes the transport a UCI uses to reach the device. In
-// addition to routing and quoting, it supplies the delimiter used to split
-// multi-valued output. It is satisfied by the ConnectionDefault and
-// ConnectionSSH adapters below.
-type Connector interface {
+// Caller runs an external command and returns its trimmed standard output.
+// QueryContext must stop the command and wrap [context.Context.Err] when ctx is
+// done. Implementations must be safe for concurrent use.
+type Caller interface {
+	Query(command string, arguments []string) (string, error)
+	QueryContext(ctx context.Context, command string, arguments []string) (string, error)
 	Close() error
-	Route() []string
-	PrepareRemote(arguments []string) []string
-	ClearSymbols(value string) string
-	Delimit() string
 }
 
-// ConnectionDefault adapts the local connection from the connection package to
-// the Connector interface.
-type ConnectionDefault struct {
-	*connection.ConnectionDefault
+// SSHConfig configures an [SSH] caller.
+type SSHConfig struct {
+	// User is the remote login name.
+	User string
+	// Host is the remote host or IP address.
+	Host string
+	// Port is the remote TCP port.
+	Port string
+
+	// Auth lists the authentication methods offered to the server.
+	Auth []ssh.AuthMethod
+
+	// Callback verifies the server host key. It must not be nil.
+	Callback ssh.HostKeyCallback
+
+	// Timeout bounds the initial TCP dial.
+	Timeout time.Duration
 }
 
-// NewConnectionDefault returns a UCI connection that runs commands on the local
-// machine.
-func NewConnectionDefault() *ConnectionDefault {
-	return &ConnectionDefault{connection.NewConnectionDefault()}
+// SSH is a [Caller] that runs uci commands over an SSH connection. It is safe
+// for concurrent use and must be closed with [rpc.SSH.Close] when no longer
+// needed.
+type SSH struct {
+	*rpc.SSH
 }
 
-// ConnectionSSH adapts the SSH connection from the connection package to the
-// Connector interface.
-type ConnectionSSH struct {
-	*connection.ConnectionSSH
+// NewRPCSSH connects to an OpenWrt device over SSH and returns a caller bound to
+// it. The caller must be closed when no longer needed.
+func NewRPCSSH(config SSHConfig) (*SSH, error) {
+	r, err := rpc.NewSSH(rpc.SSHConfig{
+		User: config.User,
+		Host: config.Host,
+		Port: config.Port,
+		Auth: config.Auth,
+
+		Callback: config.Callback,
+
+		Timeout: config.Timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &SSH{SSH: r}, nil
 }
 
-// NewConnectionSSH returns a UCI connection that runs commands on the device at
-// address over SSH as user, authenticating with the private key at key.
-func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
-	return &ConnectionSSH{connection.NewConnectionSSH(user, address, port, key)}
-}
-
-// UCI reads and writes one OpenWrt configuration, such as "network". Use Open
-// to create one and Close to release its connection.
+// UCI reads and writes one configuration through a [Caller]. It is safe for
+// concurrent use when the underlying caller is.
 type UCI struct {
 	target string
 
-	invocation Invoker
-
-	connection Connector
-
-	binary    string
-	authentic bool
+	remote Caller
 }
 
-// Open returns a UCI bound to the configuration named target and to the given
-// connection.
-func Open(target string, connection Connector) *UCI {
-	uci := &UCI{
-		target: target,
+// New returns a [UCI] bound to target, such as "network". If no caller is
+// supplied, the local [rpc.Default] is used.
+func New(target string, remote ...Caller) *UCI {
+	var r Caller
 
-		invocation: invocation.New(),
-
-		connection: connection,
-
-		binary:    "uci",
-		authentic: true,
+	if len(remote) != 0 {
+		r = remote[0]
 	}
 
-	return uci
+	if r == nil {
+		r = rpc.NewDefault()
+	}
+
+	u := &UCI{
+		target: target,
+
+		remote: r,
+	}
+
+	return u
 }
 
 // Close releases the connection held by the UCI. The UCI must not be used after
 // Close returns.
 func (u *UCI) Close() error {
-	if !u.authentic {
-		return ErrNotInitialized
+	err := u.remote.Close()
+	if err != nil {
+		return err
 	}
 
-	return u.connection.Close()
+	return nil
 }
 
 // CommitContext writes pending changes to disk. With no path it commits the
 // whole configuration; otherwise it commits the given path.
 func (u *UCI) CommitContext(ctx context.Context, path ...string) error {
-	if !u.authentic {
-		return ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if !validation.IsValidPath(p) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 3)
-	remote = append(remote,
-		u.binary,
-		"commit",
-		strings.Join(p, "."),
+	_, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"commit", strings.Join(p, "."),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return handleError(code, err)
+		return wrapError(err)
 	}
 
 	return nil
@@ -194,37 +183,21 @@ func (u *UCI) CommitContext(ctx context.Context, path ...string) error {
 // RevertContext discards pending changes for the given path, or for the whole
 // configuration when no path is supplied.
 func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
-	if !u.authentic {
-		return ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if !validation.IsValidPath(p) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 3)
-	remote = append(remote,
-		u.binary,
-		"revert",
-		strings.Join(p, "."),
+	_, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"revert", strings.Join(p, "."),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return handleError(code, err)
+		return wrapError(err)
 	}
 
 	return nil
@@ -233,10 +206,6 @@ func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
 // AddContext creates a new anonymous section of type tt and returns its
 // generated name.
 func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
-	if !u.authentic {
-		return "", ErrNotInitialized
-	}
-
 	if !validation.IsValidKey(u.target) {
 		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
@@ -245,28 +214,14 @@ func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
 		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedType)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 4)
-	remote = append(remote,
-		u.binary,
-		"add",
-		u.target,
-		tt,
-	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return "", ErrBrokenCommand
-	}
-
-	raw, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
+	raw, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"add", u.target, tt,
+		})
 	if err != nil {
-		return "", handleError(code, err)
+		return "", wrapError(err)
 	}
 
 	list, ok := toList(raw)
@@ -280,37 +235,21 @@ func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
 // DeleteContext removes the section or option at the given path. The path must
 // contain at least one segment beyond the configuration.
 func (u *UCI) DeleteContext(ctx context.Context, path ...string) error {
-	if !u.authentic {
-		return ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if len(p) < 2 || !validation.IsValidPath(p) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 3)
-	remote = append(remote,
-		u.binary,
-		"delete",
-		strings.Join(p, "."),
+	_, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"delete", strings.Join(p, "."),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return handleError(code, err)
+		return wrapError(err)
 	}
 
 	return nil
@@ -319,10 +258,6 @@ func (u *UCI) DeleteContext(ctx context.Context, path ...string) error {
 // SetContext sets the option at the given path to value, replacing any previous
 // value. The path must contain exactly a section and an option.
 func (u *UCI) SetContext(ctx context.Context, value string, path ...string) error {
-	if !u.authentic {
-		return ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if len(p) != 3 || !validation.IsValidPath(p) {
@@ -333,28 +268,15 @@ func (u *UCI) SetContext(ctx context.Context, value string, path ...string) erro
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedValue)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 3)
-	remote = append(
-		remote,
-		u.binary,
-		"set",
-		fmt.Sprintf("%s=%s", strings.Join(p, "."), u.connection.ClearSymbols(value)),
+	_, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"set", fmt.Sprintf("%s=%s", strings.Join(p, "."), value),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return handleError(code, err)
+		return wrapError(err)
 	}
 
 	return nil
@@ -363,10 +285,6 @@ func (u *UCI) SetContext(ctx context.Context, value string, path ...string) erro
 // AddListContext appends value to the list option at the given path. The path
 // must contain exactly a section and an option.
 func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) error {
-	if !u.authentic {
-		return ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if len(p) != 3 || !validation.IsValidPath(p) {
@@ -377,28 +295,15 @@ func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) 
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedValue)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 3)
-	remote = append(
-		remote,
-		u.binary,
-		"add_list",
-		fmt.Sprintf("%s=%s", strings.Join(p, "."), u.connection.ClearSymbols(value)),
+	_, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"add_list", fmt.Sprintf("%s=%s", strings.Join(p, "."), value),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return handleError(code, err)
+		return wrapError(err)
 	}
 
 	return nil
@@ -407,10 +312,6 @@ func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) 
 // DeleteListContext removes value from the list option at the given path. The
 // path must contain exactly a section and an option.
 func (u *UCI) DeleteListContext(ctx context.Context, value string, path ...string) error {
-	if !u.authentic {
-		return ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if len(p) != 3 || !validation.IsValidPath(p) {
@@ -421,28 +322,15 @@ func (u *UCI) DeleteListContext(ctx context.Context, value string, path ...strin
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedValue)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 3)
-	remote = append(
-		remote,
-		u.binary,
-		"del_list",
-		fmt.Sprintf("%s=%s", strings.Join(p, "."), u.connection.ClearSymbols(value)),
+	_, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"del_list", fmt.Sprintf("%s=%s", strings.Join(p, "."), value),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	_, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return handleError(code, err)
+		return wrapError(err)
 	}
 
 	return nil
@@ -452,37 +340,22 @@ func (u *UCI) DeleteListContext(ctx context.Context, value string, path ...strin
 // returns the whole configuration; with one segment it returns the named
 // section. The output is parsed into a Config.
 func (u *UCI) ShowContext(ctx context.Context, path ...string) (Config, error) {
-	if !u.authentic {
-		return Config{}, ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if len(p) > 2 || !validation.IsValidPath(p) {
 		return Config{}, fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 5)
-	remote = append(remote,
-		u.binary,
-		"show",
-		strings.Join(p, "."),
+	raw, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"-d", delimiter,
+			"show", strings.Join(p, "."),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return Config{}, ErrBrokenCommand
-	}
-
-	raw, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return Config{}, handleError(code, err)
+		return Config{}, wrapError(err)
 	}
 
 	config, ok := toConfig(raw)
@@ -498,38 +371,22 @@ func (u *UCI) ShowContext(ctx context.Context, path ...string) (Config, error) {
 // that option's values. At least one segment beyond the configuration is
 // required.
 func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) {
-	if !u.authentic {
-		return nil, ErrNotInitialized
-	}
-
 	p := append([]string{u.target}, path...)
 
 	if len(p) < 2 || !validation.IsValidPath(p) {
 		return nil, fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := u.connection.Route()
-
-	remote := make([]string, 0, 5)
-	remote = append(remote,
-		u.binary,
-		"-d", u.connection.Delimit(),
-		"get",
-		strings.Join(p, "."),
+	raw, err := u.remote.QueryContext(
+		ctx,
+		binary,
+		[]string{
+			"-d", delimiter,
+			"get", strings.Join(p, "."),
+		},
 	)
-	remote = u.connection.PrepareRemote(remote)
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return nil, ErrBrokenCommand
-	}
-
-	raw, code, err := u.invocation.ProcessContext(ctx, command[0], command[1:]...)
 	if err != nil {
-		return nil, handleError(code, err)
+		return nil, wrapError(err)
 	}
 
 	switch len(p) {
@@ -550,7 +407,7 @@ func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) 
 	}
 }
 
-func handleError(code int, err error) error {
+func wrapError(err error) error {
 	switch {
 	case strings.Contains(err.Error(), "uci: Out of memory"):
 		return ErrOutOfMemory
@@ -563,13 +420,6 @@ func handleError(code int, err error) error {
 	case strings.Contains(err.Error(), "uci: Entry not found"):
 		return ErrNotFound
 	default:
-		switch code {
-		case 127:
-			return ErrNotInstalled
-		case 255:
-			return ErrConnectionUnavailable
-		}
-
 		return fmt.Errorf("uci: %w", err)
 	}
 }

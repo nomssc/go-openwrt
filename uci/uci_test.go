@@ -5,770 +5,444 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nomssc/go-openwrt/tools/rpc"
 	"github.com/stretchr/testify/require"
 )
 
-type ctxKey struct{}
+func testContext(t *testing.T) context.Context {
+	t.Helper()
 
-type fakeInvoker struct {
-	calls     int
-	ctx       context.Context
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	return ctx
+}
+
+type call struct {
 	command   string
 	arguments []string
-	out       string
-	code      int
-	err       error
 }
 
-func (f *fakeInvoker) ProcessContext(ctx context.Context, command string, arguments ...string) (string, int, error) {
-	f.calls++
-	f.ctx = ctx
-	f.command = command
-	f.arguments = append([]string(nil), arguments...)
+type fakeCaller struct {
+	calls  []call
+	stdout string
+	err    error
 
-	return f.out, f.code, f.err
+	closed bool
 }
 
-type fakeConnector struct {
-	route      []string
-	prepareNil bool
-
-	routeCalls   int
-	prepareCalls int
-	prepareInput []string
-
-	clearCalls int
-	clearInput string
-
-	delimitCalls int
-	delimitValue string
-
-	closed   bool
-	closeErr error
+func (f *fakeCaller) Query(command string, arguments []string) (string, error) {
+	return f.QueryContext(context.Background(), command, arguments)
 }
 
-func (f *fakeConnector) Route() []string {
-	f.routeCalls++
+func (f *fakeCaller) QueryContext(_ context.Context, command string, arguments []string) (string, error) {
+	f.calls = append(f.calls, call{command: command, arguments: arguments})
 
-	return f.route
+	return f.stdout, f.err
 }
 
-func (f *fakeConnector) PrepareRemote(arguments []string) []string {
-	f.prepareCalls++
-	f.prepareInput = append([]string(nil), arguments...)
-
-	if f.prepareNil {
-		return nil
-	}
-
-	remote := make([]string, len(arguments))
-	for i, argument := range arguments {
-		remote[i] = "P:" + argument
-	}
-
-	return remote
-}
-
-func (f *fakeConnector) ClearSymbols(value string) string {
-	f.clearCalls++
-	f.clearInput = value
-
-	return "C:" + value
-}
-
-func (f *fakeConnector) Delimit() string {
-	f.delimitCalls++
-
-	return f.delimitValue
-}
-
-func (f *fakeConnector) Close() error {
+func (f *fakeCaller) Close() error {
 	f.closed = true
 
-	return f.closeErr
+	return f.err
 }
 
-var manageActions = []struct {
-	name    string
-	command string
-	call    func(*UCI, context.Context, ...string) error
-}{
-	{name: "commit", command: "commit", call: (*UCI).CommitContext},
-	{name: "revert", command: "revert", call: (*UCI).RevertContext},
+func requireCall(t *testing.T, f *fakeCaller, command string, arguments ...string) {
+	t.Helper()
+
+	require.Len(t, f.calls, 1)
+	require.Equal(t, command, f.calls[0].command)
+	require.Equal(t, arguments, f.calls[0].arguments)
 }
 
-var valueActions = []struct {
-	name    string
-	command string
-	call    func(*UCI, context.Context, string, ...string) error
-}{
-	{name: "set", command: "set", call: (*UCI).SetContext},
-	{name: "add_list", command: "add_list", call: (*UCI).AddListContext},
-	{name: "del_list", command: "del_list", call: (*UCI).DeleteListContext},
-}
+func Test_UCI_Unit(t *testing.T) {
+	t.Parallel()
 
-var allCalls = []struct {
-	name string
-	call func(*UCI, context.Context) error
-}{
-	{name: "CommitContext", call: func(u *UCI, ctx context.Context) error {
-		return u.CommitContext(ctx, "lan")
-	}},
-	{name: "RevertContext", call: func(u *UCI, ctx context.Context) error {
-		return u.RevertContext(ctx, "lan")
-	}},
-	{name: "AddContext", call: func(u *UCI, ctx context.Context) error {
-		_, err := u.AddContext(ctx, "interface")
-		return err
-	}},
-	{name: "DeleteContext", call: func(u *UCI, ctx context.Context) error {
-		return u.DeleteContext(ctx, "lan")
-	}},
-	{name: "SetContext", call: func(u *UCI, ctx context.Context) error {
-		return u.SetContext(ctx, "value", "lan", "proto")
-	}},
-	{name: "AddListContext", call: func(u *UCI, ctx context.Context) error {
-		return u.AddListContext(ctx, "value", "lan", "proto")
-	}},
-	{name: "DeleteListContext", call: func(u *UCI, ctx context.Context) error {
-		return u.DeleteListContext(ctx, "value", "lan", "proto")
-	}},
-	{name: "ShowContext", call: func(u *UCI, ctx context.Context) error {
-		_, err := u.ShowContext(ctx, "lan")
-		return err
-	}},
-	{name: "GetContext", call: func(u *UCI, ctx context.Context) error {
-		_, err := u.GetContext(ctx, "lan")
-		return err
-	}},
-}
-
-func Test_Open_Unit(t *testing.T) {
-	// Arrange
-	conn := &fakeConnector{}
-
-	// Act
-	got := Open("network", conn)
-
-	// Assert
-	require.NotNil(t, got)
-	require.Equal(t, "network", got.target)
-	require.Equal(t, "uci", got.binary)
-	require.Same(t, conn, got.connection)
-	require.NotNil(t, got.invocation)
-}
-
-func Test_UCI_Manage_Unit(t *testing.T) {
 	tests := []struct {
 		name     string
 		target   string
-		path     []string
-		wantPath string
+		run      func(t *testing.T, u *UCI) error
+		wantArgs []string
+		wantErr  error
 	}{
-		{name: "target only", target: "network", path: nil, wantPath: "network"},
-		{name: "section", target: "network", path: []string{"lan"}, wantPath: "network.lan"},
-		{name: "section and option", target: "network", path: []string{"lan", "proto"}, wantPath: "network.lan.proto"},
-		{name: "anonymous section", target: "firewall", path: []string{"@rule[0]"}, wantPath: "firewall.@rule[0]"},
-	}
+		// valid calls
+		{
+			name:     "commit whole configuration",
+			run:      func(t *testing.T, u *UCI) error { return u.CommitContext(testContext(t)) },
+			wantArgs: []string{"commit", "network"},
+		},
+		{
+			name:     "commit section",
+			run:      func(t *testing.T, u *UCI) error { return u.CommitContext(testContext(t), "lan") },
+			wantArgs: []string{"commit", "network.lan"},
+		},
+		{
+			name:     "revert whole configuration",
+			run:      func(t *testing.T, u *UCI) error { return u.RevertContext(testContext(t)) },
+			wantArgs: []string{"revert", "network"},
+		},
+		{
+			name:     "revert section",
+			run:      func(t *testing.T, u *UCI) error { return u.RevertContext(testContext(t), "lan") },
+			wantArgs: []string{"revert", "network.lan"},
+		},
+		{
+			name:     "delete section",
+			run:      func(t *testing.T, u *UCI) error { return u.DeleteContext(testContext(t), "lan") },
+			wantArgs: []string{"delete", "network.lan"},
+		},
+		{
+			name: "set option",
+			run: func(t *testing.T, u *UCI) error {
+				return u.SetContext(testContext(t), "static", "lan", "proto")
+			},
+			wantArgs: []string{"set", "network.lan.proto=static"},
+		},
+		{
+			name: "add list value",
+			run: func(t *testing.T, u *UCI) error {
+				return u.AddListContext(testContext(t), "1.1.1.1", "lan", "dns")
+			},
+			wantArgs: []string{"add_list", "network.lan.dns=1.1.1.1"},
+		},
+		{
+			name: "delete list value",
+			run: func(t *testing.T, u *UCI) error {
+				return u.DeleteListContext(testContext(t), "1.1.1.1", "lan", "dns")
+			},
+			wantArgs: []string{"del_list", "network.lan.dns=1.1.1.1"},
+		},
+		{
+			name: "add anonymous section",
+			run: func(t *testing.T, u *UCI) error {
+				name, err := u.AddContext(testContext(t), "rule")
+				require.Equal(t, "cfg0a1b2", name)
 
-	for _, action := range manageActions {
-		for _, tt := range tests {
-			t.Run(action.name+"/"+tt.name, func(t *testing.T) {
-				// Arrange
-				conn := &fakeConnector{route: []string{"ssh", "-o", "X"}}
-				inv := &fakeInvoker{}
-				u := Open(tt.target, conn)
-				u.invocation = inv
-				ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
+				return err
+			},
+			wantArgs: []string{"add", "network", "rule"},
+		},
 
-				// Act
-				err := action.call(u, ctx, tt.path...)
+		// invalid arguments
+		{
+			name: "commit rejects an invalid path",
+			run: func(t *testing.T, u *UCI) error {
+				return u.CommitContext(testContext(t), "la-n")
+			},
+			wantErr: ErrMalformedPath,
+		},
+		{
+			name: "revert rejects an invalid path",
+			run: func(t *testing.T, u *UCI) error {
+				return u.RevertContext(testContext(t), "la-n")
+			},
+			wantErr: ErrMalformedPath,
+		},
+		{
+			name: "delete requires a path beyond the configuration",
+			run: func(t *testing.T, u *UCI) error {
+				return u.DeleteContext(testContext(t))
+			},
+			wantErr: ErrMalformedPath,
+		},
+		{
+			name: "set requires a section and an option",
+			run: func(t *testing.T, u *UCI) error {
+				return u.SetContext(testContext(t), "static", "lan")
+			},
+			wantErr: ErrMalformedPath,
+		},
+		{
+			name: "set rejects an empty value",
+			run: func(t *testing.T, u *UCI) error {
+				return u.SetContext(testContext(t), " ", "lan", "proto")
+			},
+			wantErr: ErrMalformedValue,
+		},
+		{
+			name: "add list rejects an empty value",
+			run: func(t *testing.T, u *UCI) error {
+				return u.AddListContext(testContext(t), "", "lan", "dns")
+			},
+			wantErr: ErrMalformedValue,
+		},
+		{
+			name: "delete list rejects an empty value",
+			run: func(t *testing.T, u *UCI) error {
+				return u.DeleteListContext(testContext(t), "\t", "lan", "dns")
+			},
+			wantErr: ErrMalformedValue,
+		},
+		{
+			name: "add rejects an invalid type",
+			run: func(t *testing.T, u *UCI) error {
+				_, err := u.AddContext(testContext(t), "ru-le")
 
-				// Assert
-				require.NoError(t, err)
-				require.Equal(t, 1, conn.routeCalls)
-				require.Equal(t, 1, conn.prepareCalls)
-				require.Equal(t, []string{"uci", action.command, tt.wantPath}, conn.prepareInput)
-				require.Equal(t, 1, inv.calls)
-				require.Same(t, ctx, inv.ctx)
-				require.Equal(t, "ssh", inv.command)
-				require.Equal(t, []string{
-					"-o", "X",
-					"P:uci", "P:" + action.command, "P:" + tt.wantPath,
-				}, inv.arguments)
-			})
-		}
+				return err
+			},
+			wantErr: ErrMalformedType,
+		},
+		{
+			name:   "add rejects an invalid target",
+			target: "net-work",
+			run: func(t *testing.T, u *UCI) error {
+				_, err := u.AddContext(testContext(t), "rule")
 
-		t.Run(action.name+"/invalid path", func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{}
-			inv := &fakeInvoker{}
-			u := Open("network", conn)
-			u.invocation = inv
+				return err
+			},
+			wantErr: ErrMalformedPath,
+		},
+		{
+			name: "show rejects a path deeper than a section",
+			run: func(t *testing.T, u *UCI) error {
+				_, err := u.ShowContext(testContext(t), "lan", "proto", "extra")
 
-			// Act
-			err := action.call(u, context.Background(), "lan", "proto", "extra")
+				return err
+			},
+			wantErr: ErrMalformedPath,
+		},
+		{
+			name: "get requires a path beyond the configuration",
+			run: func(t *testing.T, u *UCI) error {
+				_, err := u.GetContext(testContext(t))
 
-			// Assert
-			require.ErrorIs(t, err, ErrInvalidArgument)
-			require.ErrorIs(t, err, ErrMalformedPath)
-			require.EqualError(t, err, "uci: invalid argument, malformed path")
-			require.Zero(t, conn.routeCalls)
-			require.Zero(t, inv.calls)
-		})
-	}
-}
-
-func Test_UCI_AddContext_Unit(t *testing.T) {
-	t.Run("returns the new section name", func(t *testing.T) {
-		tests := []struct {
-			name string
-			raw  string
-			want string
-		}{
-			{name: "plain", raw: "cfg123", want: "cfg123"},
-			{name: "with a newline", raw: "cfg123\n", want: "cfg123"},
-			{name: "with padding", raw: "  cfg123  \n", want: "cfg123"},
-			{name: "quoted", raw: "'cfg123'", want: "cfg123"},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				// Arrange
-				conn := &fakeConnector{route: []string{"ssh"}}
-				inv := &fakeInvoker{out: tt.raw}
-				u := Open("network", conn)
-				u.invocation = inv
-
-				// Act
-				got, err := u.AddContext(context.Background(), "interface")
-
-				// Assert
-				require.NoError(t, err)
-				require.Equal(t, tt.want, got)
-				require.Equal(t, []string{"uci", "add", "network", "interface"}, conn.prepareInput)
-				require.Equal(t, "ssh", inv.command)
-				require.Equal(t, []string{"P:uci", "P:add", "P:network", "P:interface"}, inv.arguments)
-			})
-		}
-	})
-
-	t.Run("rejects an unusable result", func(t *testing.T) {
-		for _, raw := range []string{"", "   ", "''"} {
-			// Arrange
-			conn := &fakeConnector{route: []string{"ssh"}}
-			inv := &fakeInvoker{out: raw}
-			u := Open("network", conn)
-			u.invocation = inv
-
-			// Act
-			got, err := u.AddContext(context.Background(), "interface")
-
-			// Assert
-			require.Equal(t, "", got)
-			require.ErrorIs(t, err, ErrCantConvert)
-		}
-	})
-
-	t.Run("rejects an invalid type", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		got, err := u.AddContext(context.Background(), "inter-face")
-
-		// Assert
-		require.Equal(t, "", got)
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedType)
-		require.EqualError(t, err, "uci: invalid argument, malformed type")
-		require.Zero(t, conn.routeCalls)
-		require.Zero(t, inv.calls)
-	})
-}
-
-func Test_UCI_DeleteContext_Unit(t *testing.T) {
-	tests := []struct {
-		name string
-		path []string
-		want string
-	}{
-		{name: "section", path: []string{"lan"}, want: "network.lan"},
-		{name: "section and option", path: []string{"lan", "proto"}, want: "network.lan.proto"},
-		{name: "anonymous section", path: []string{"@rule[0]"}, want: "network.@rule[0]"},
+				return err
+			},
+			wantErr: ErrMalformedPath,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{route: []string{"ssh"}}
-			inv := &fakeInvoker{}
-			u := Open("network", conn)
-			u.invocation = inv
+			t.Parallel()
 
-			// Act
-			err := u.DeleteContext(context.Background(), tt.path...)
-
-			// Assert
-			require.NoError(t, err)
-			require.Equal(t, []string{"uci", "delete", tt.want}, conn.prepareInput)
-			require.Equal(t, []string{"P:uci", "P:delete", "P:" + tt.want}, inv.arguments)
-		})
-	}
-
-	t.Run("requires a section", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		err := u.DeleteContext(context.Background())
-
-		// Assert
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedPath)
-		require.Zero(t, inv.calls)
-	})
-
-	t.Run("rejects too long path", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		err := u.DeleteContext(context.Background(), "lan", "proto", "extra")
-
-		// Assert
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedPath)
-		require.Zero(t, inv.calls)
-	})
-}
-
-func Test_UCI_ValueActions_Unit(t *testing.T) {
-	for _, action := range valueActions {
-		t.Run(action.name+"/valid", func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{route: []string{"ssh"}}
-			inv := &fakeInvoker{}
-			u := Open("network", conn)
-			u.invocation = inv
-
-			// Act
-			err := action.call(u, context.Background(), "static", "lan", "proto")
-
-			// Assert
-			require.NoError(t, err)
-			require.Equal(t, 1, conn.clearCalls)
-			require.Equal(t, "static", conn.clearInput)
-			require.Equal(t, []string{"uci", action.command, "network.lan.proto=C:static"}, conn.prepareInput)
-			require.Equal(t, []string{"P:uci", "P:" + action.command, "P:network.lan.proto=C:static"}, inv.arguments)
-		})
-
-		t.Run(action.name+"/blank value", func(t *testing.T) {
-			for _, value := range []string{"", " ", "\t\n"} {
-				// Arrange
-				conn := &fakeConnector{}
-				inv := &fakeInvoker{}
-				u := Open("network", conn)
-				u.invocation = inv
-
-				// Act
-				err := action.call(u, context.Background(), value, "lan", "proto")
-
-				// Assert
-				require.ErrorIs(t, err, ErrInvalidArgument)
-				require.ErrorIs(t, err, ErrMalformedValue)
-				require.EqualError(t, err, "uci: invalid argument, malformed value")
-				require.Zero(t, conn.routeCalls)
-				require.Zero(t, conn.clearCalls)
-				require.Zero(t, inv.calls)
+			target := tt.target
+			if target == "" {
+				target = "network"
 			}
-		})
 
-		t.Run(action.name+"/invalid path", func(t *testing.T) {
-			paths := [][]string{nil, {"lan"}, {"lan", "proto", "extra"}}
+			fake := &fakeCaller{stdout: "cfg0a1b2"}
+			u := New(target, fake)
 
-			for _, path := range paths {
-				// Arrange
-				conn := &fakeConnector{}
-				inv := &fakeInvoker{}
-				u := Open("network", conn)
-				u.invocation = inv
+			err := tt.run(t, u)
 
-				// Act
-				err := action.call(u, context.Background(), "static", path...)
-
-				// Assert
+			if tt.wantErr != nil {
 				require.ErrorIs(t, err, ErrInvalidArgument)
-				require.ErrorIs(t, err, ErrMalformedPath)
-				require.Zero(t, inv.calls)
+				require.ErrorIs(t, err, tt.wantErr)
+				require.Empty(t, fake.calls, "uci must not be invoked when validation fails")
+
+				return
 			}
+
+			require.NoError(t, err)
+			requireCall(t, fake, binary, tt.wantArgs...)
 		})
 	}
 }
 
 func Test_UCI_ShowContext_Unit(t *testing.T) {
-	t.Run("whole config", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}}
-		inv := &fakeInvoker{out: lines(
-			"network.lan=interface",
-			"network.lan.proto='static'",
-		)}
-		u := Open("network", conn)
-		u.invocation = inv
+	t.Parallel()
 
-		// Act
-		got, err := u.ShowContext(context.Background())
-
-		// Assert
-		require.NoError(t, err)
-		require.Equal(t, []string{"uci", "show", "network"}, conn.prepareInput)
-		require.Equal(t, []string{"P:uci", "P:show", "P:network"}, inv.arguments)
-
-		_, ok := got.Section("lan")
-		require.True(t, ok)
-	})
-
-	t.Run("parses the config", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}}
-		inv := &fakeInvoker{out: lines(
-			"network.lan=interface",
-			"network.lan.proto='static'",
-			"network.lan.dns='8.8.8.8' '1.1.1.1'",
-		)}
-		u := Open("network", conn)
-		u.invocation = inv
-		ctx := context.WithValue(context.Background(), ctxKey{}, "show")
-
-		// Act
-		got, err := u.ShowContext(ctx, "lan")
-
-		// Assert
-		require.NoError(t, err)
-		require.Equal(t, 1, conn.prepareCalls)
-		require.Equal(t, []string{"uci", "show", "network.lan"}, conn.prepareInput)
-		require.Zero(t, conn.delimitCalls)
-		require.Same(t, ctx, inv.ctx)
-		require.Equal(t, []string{"P:uci", "P:show", "P:network.lan"}, inv.arguments)
-
-		section, ok := got.Section("lan")
-		require.True(t, ok)
-		require.Equal(t, "interface", section.Type())
-
-		proto, ok := section.Option("proto")
-		require.True(t, ok)
-		require.Equal(t, "static", proto.Value())
-
-		dns, ok := section.Option("dns")
-		require.True(t, ok)
-		require.Equal(t, []string{"8.8.8.8", "1.1.1.1"}, dns.List())
-
-		interfaces, ok := got.FilterByType("interface")
-		require.True(t, ok)
-		require.Equal(t, []Section{section}, interfaces)
-	})
-
-	t.Run("rejects an unusable result", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}}
-		inv := &fakeInvoker{out: "not a config"}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		got, err := u.ShowContext(context.Background(), "lan")
-
-		// Assert
-		require.Equal(t, Config{}, got)
-		require.ErrorIs(t, err, ErrCantConvert)
-	})
-
-	t.Run("rejects an option path", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		_, err := u.ShowContext(context.Background(), "lan", "proto")
-
-		// Assert
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedPath)
-		require.Zero(t, conn.routeCalls)
-		require.Zero(t, inv.calls)
-	})
-
-	t.Run("rejects too long path", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		_, err := u.ShowContext(context.Background(), "lan", "proto", "extra")
-
-		// Assert
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedPath)
-		require.Zero(t, inv.calls)
-	})
-}
-
-func Test_UCI_GetContext_Unit(t *testing.T) {
-	t.Run("section returns its type", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}, delimitValue: "D"}
-		inv := &fakeInvoker{out: "interface\n"}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		got, err := u.GetContext(context.Background(), "lan")
-
-		// Assert
-		require.NoError(t, err)
-		require.Equal(t, []string{"interface"}, got)
-		require.Equal(t, 1, conn.delimitCalls)
-		require.Equal(t, []string{"uci", "-d", "D", "get", "network.lan"}, conn.prepareInput)
-		require.Equal(t, []string{"P:uci", "P:-d", "P:D", "P:get", "P:network.lan"}, inv.arguments)
-	})
-
-	t.Run("option returns its list", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}, delimitValue: "D"}
-		inv := &fakeInvoker{out: "'8.8.8.8'\n'1.1.1.1'\n"}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		got, err := u.GetContext(context.Background(), "lan", "dns")
-
-		// Assert
-		require.NoError(t, err)
-		require.Equal(t, []string{"8.8.8.8", "1.1.1.1"}, got)
-		require.Equal(t, []string{"uci", "-d", "D", "get", "network.lan.dns"}, conn.prepareInput)
-	})
-
-	t.Run("rejects an unusable result", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}, delimitValue: "D"}
-		inv := &fakeInvoker{out: "  "}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		got, err := u.GetContext(context.Background(), "lan")
-
-		// Assert
-		require.Nil(t, got)
-		require.ErrorIs(t, err, ErrCantConvert)
-	})
-
-	t.Run("rejects an unusable option list", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{route: []string{"ssh"}, delimitValue: "D"}
-		inv := &fakeInvoker{out: "''"}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		got, err := u.GetContext(context.Background(), "lan", "dns")
-
-		// Assert
-		require.Nil(t, got)
-		require.ErrorIs(t, err, ErrCantConvert)
-	})
-
-	t.Run("requires a section", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		_, err := u.GetContext(context.Background())
-
-		// Assert
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedPath)
-		require.Zero(t, inv.calls)
-	})
-
-	t.Run("rejects too long path", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		inv := &fakeInvoker{}
-		u := Open("network", conn)
-		u.invocation = inv
-
-		// Act
-		_, err := u.GetContext(context.Background(), "lan", "proto", "extra")
-
-		// Assert
-		require.ErrorIs(t, err, ErrInvalidArgument)
-		require.ErrorIs(t, err, ErrMalformedPath)
-		require.Zero(t, inv.calls)
-	})
-}
-
-func Test_UCI_ProcessError_Unit(t *testing.T) {
 	tests := []struct {
-		name    string
-		code    int
-		message string
-		want    error
-		wantMsg string
+		name      string
+		stdout    string
+		err       error
+		wantArgs  []string
+		wantErr   error
+		wantCheck func(t *testing.T, config Config)
 	}{
-		{name: "out of memory", message: "uci: Out of memory while reading", want: ErrOutOfMemory},
-		{name: "bad syntax", message: "uci: Invalid argument", want: ErrBadSyntax},
-		{name: "permission denied", message: "uci: I/O error", want: ErrPermissionDenied},
-		{name: "damaged file", message: "uci: Parse error at line 1", want: ErrDamagedFile},
-		{name: "not found", message: "uci: Entry not found", want: ErrNotFound},
-		{name: "not installed", code: 127, message: "exit status 127", want: ErrNotInstalled},
-		{name: "connection unavailable", code: 255, message: "connection closed", want: ErrConnectionUnavailable},
-		{name: "other failure", code: 1, message: "boom", wantMsg: "uci: boom"},
+		// valid output
+		{
+			name:     "parses the configuration",
+			stdout:   "network.lan=interface\nnetwork.lan.proto='static'\nnetwork.lan.dns='1.1.1.1'\x1f'8.8.8.8'",
+			wantArgs: []string{"-d", delimiter, "show", "network"},
+			wantCheck: func(t *testing.T, config Config) {
+				t.Helper()
+
+				section, ok := config.Section("lan")
+				require.True(t, ok)
+				require.Equal(t, "interface", section.Type())
+
+				dns, ok := section.Option("dns")
+				require.True(t, ok)
+				require.Equal(t, []string{"1.1.1.1", "8.8.8.8"}, dns.List())
+			},
+		},
+
+		// invalid output and caller errors
+		{
+			name:    "reports unparsable output",
+			stdout:  "not a config",
+			wantErr: ErrCantConvert,
+		},
+		{
+			name:    "maps a caller error",
+			err:     errors.New("uci: Entry not found"),
+			wantErr: ErrNotFound,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{route: []string{"ssh"}}
-			inv := &fakeInvoker{code: tt.code, err: errors.New(tt.message)}
-			u := Open("network", conn)
-			u.invocation = inv
+			t.Parallel()
 
-			// Act
-			err := u.CommitContext(context.Background(), "lan")
+			fake := &fakeCaller{stdout: tt.stdout, err: tt.err}
+			u := New("network", fake)
 
-			// Assert
-			require.Error(t, err)
-			if tt.want != nil {
-				require.Equal(t, tt.want, err)
-			} else {
-				require.EqualError(t, err, tt.wantMsg)
+			config, err := u.ShowContext(testContext(t))
+
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			requireCall(t, fake, binary, tt.wantArgs...)
+
+			if tt.wantCheck != nil {
+				tt.wantCheck(t, config)
 			}
 		})
 	}
 }
 
-func Test_UCI_BrokenCommand_Unit(t *testing.T) {
-	routes := []struct {
-		name  string
-		route []string
+func Test_UCI_GetContext_Unit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		stdout   string
+		path     []string
+		want     []string
+		wantArgs []string
+		wantErr  error
 	}{
-		{name: "no credentials and no remote arguments", route: nil},
-		{name: "only the binary", route: []string{"ssh"}},
+		// section and option paths
+		{
+			name:     "section returns its type",
+			stdout:   "interface",
+			path:     []string{"lan"},
+			want:     []string{"interface"},
+			wantArgs: []string{"-d", delimiter, "get", "network.lan"},
+		},
+		{
+			name:     "option returns its values",
+			stdout:   "1.1.1.1\x1f'My Wifi'",
+			path:     []string{"lan", "dns"},
+			want:     []string{"1.1.1.1", "My Wifi"},
+			wantArgs: []string{"-d", delimiter, "get", "network.lan.dns"},
+		},
+
+		// invalid output
+		{
+			name:    "reports an unparsable section type",
+			stdout:  "inter-face",
+			path:    []string{"lan"},
+			wantErr: ErrCantConvert,
+		},
+		{
+			name:    "reports an empty option",
+			stdout:  "",
+			path:    []string{"lan", "dns"},
+			wantErr: ErrCantConvert,
+		},
 	}
 
-	for _, action := range allCalls {
-		for _, tt := range routes {
-			t.Run(action.name+"/"+tt.name, func(t *testing.T) {
-				// Arrange
-				conn := &fakeConnector{route: tt.route, prepareNil: true}
-				inv := &fakeInvoker{}
-				u := Open("network", conn)
-				u.invocation = inv
-
-				// Act
-				err := action.call(u, context.Background())
-
-				// Assert
-				require.Equal(t, ErrBrokenCommand, err)
-				require.Zero(t, inv.calls)
-			})
-		}
-	}
-}
-
-func Test_UCI_InvalidTarget_Unit(t *testing.T) {
-	for _, tt := range allCalls {
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{}
-			inv := &fakeInvoker{}
-			u := Open("net-work", conn)
-			u.invocation = inv
+			t.Parallel()
 
-			// Act
-			err := tt.call(u, context.Background())
+			fake := &fakeCaller{stdout: tt.stdout}
+			u := New("network", fake)
 
-			// Assert
-			require.ErrorIs(t, err, ErrInvalidArgument)
-			require.ErrorIs(t, err, ErrMalformedPath)
-			require.EqualError(t, err, "uci: invalid argument, malformed path")
-			require.Zero(t, conn.routeCalls)
-			require.Zero(t, inv.calls)
+			got, err := u.GetContext(testContext(t), tt.path...)
+
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			requireCall(t, fake, binary, tt.wantArgs...)
 		})
 	}
 }
 
-func Test_UCI_Uninitialized_Unit(t *testing.T) {
-	// Arrange
-	u := &UCI{}
+func Test_wrapError_Unit(t *testing.T) {
+	t.Parallel()
 
-	for _, tt := range allCalls {
+	tests := []struct {
+		name string
+		in   string
+		want error
+	}{
+		// known uci errors
+		{name: "out of memory", in: "uci: Out of memory", want: ErrOutOfMemory},
+		{name: "invalid argument", in: "uci: Invalid argument", want: ErrBadSyntax},
+		{name: "io error", in: "uci: I/O error", want: ErrPermissionDenied},
+		{name: "parse error", in: "uci: Parse error", want: ErrDamagedFile},
+		{name: "entry not found", in: "uci: Entry not found", want: ErrNotFound},
+	}
+
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Act
-			err := tt.call(u, context.Background())
+			t.Parallel()
 
-			// Assert
-			require.Equal(t, ErrNotInitialized, err)
+			require.ErrorIs(t, wrapError(errors.New(tt.in)), tt.want)
 		})
 	}
+
+	t.Run("unknown errors are wrapped and preserved", func(t *testing.T) {
+		t.Parallel()
+
+		base := errors.New("boom")
+
+		err := wrapError(base)
+
+		require.ErrorIs(t, err, base)
+		require.EqualError(t, err, "uci: boom")
+	})
+}
+
+func Test_New_Unit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("defaults to the local caller", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok := New("network").remote.(*rpc.Default)
+		require.True(t, ok)
+	})
+
+	t.Run("uses the provided caller", func(t *testing.T) {
+		t.Parallel()
+
+		fake := &fakeCaller{}
+
+		require.Equal(t, fake, New("network", fake).remote)
+	})
 }
 
 func Test_UCI_Close_Unit(t *testing.T) {
-	t.Run("closes the connection", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		u := Open("network", conn)
+	t.Parallel()
 
-		// Act
-		err := u.Close()
+	t.Run("closes the caller", func(t *testing.T) {
+		t.Parallel()
 
-		// Assert
-		require.NoError(t, err)
-		require.True(t, conn.closed)
+		fake := &fakeCaller{}
+
+		require.NoError(t, New("network", fake).Close())
+		require.True(t, fake.closed)
 	})
 
-	t.Run("returns the connection error", func(t *testing.T) {
-		// Arrange
-		errClose := errors.New("close failed")
-		conn := &fakeConnector{closeErr: errClose}
-		u := Open("network", conn)
+	t.Run("propagates the close error", func(t *testing.T) {
+		t.Parallel()
 
-		// Act
-		err := u.Close()
+		boom := errors.New("boom")
 
-		// Assert
-		require.ErrorIs(t, err, errClose)
-		require.True(t, conn.closed)
-	})
-
-	t.Run("uninitialized does not touch the connection", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		u := &UCI{connection: conn}
-
-		// Act
-		err := u.Close()
-
-		// Assert
-		require.Equal(t, ErrNotInitialized, err)
-		require.False(t, conn.closed)
+		require.ErrorIs(t, New("network", &fakeCaller{err: boom}).Close(), boom)
 	})
 }

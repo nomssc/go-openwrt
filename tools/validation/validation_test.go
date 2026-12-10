@@ -39,8 +39,12 @@ var wordCases = []struct {
 }
 
 func Test_IsValidKey_Unit(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range wordCases {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			// Act
 			got := IsValidKey(tt.in)
 
@@ -51,8 +55,12 @@ func Test_IsValidKey_Unit(t *testing.T) {
 }
 
 func Test_IsValidType_Unit(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range wordCases {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			// Act
 			got := IsValidType(tt.in)
 
@@ -63,6 +71,8 @@ func Test_IsValidType_Unit(t *testing.T) {
 }
 
 func Test_IsValidSection_Unit(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name string
 		in   string
@@ -125,6 +135,8 @@ func Test_IsValidSection_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			// Act
 			got := IsValidSection(tt.in)
 
@@ -135,6 +147,8 @@ func Test_IsValidSection_Unit(t *testing.T) {
 }
 
 func Test_IsValidPath_Unit(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name string
 		in   []string
@@ -178,6 +192,8 @@ func Test_IsValidPath_Unit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			// Act
 			got := IsValidPath(tt.in)
 
@@ -187,6 +203,8 @@ func Test_IsValidPath_Unit(t *testing.T) {
 	}
 
 	t.Run("does not mutate the path", func(t *testing.T) {
+		t.Parallel()
+
 		// Arrange
 		in := []string{"network", "@rule[0]", "name"}
 

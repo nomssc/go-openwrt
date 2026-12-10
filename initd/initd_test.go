@@ -5,270 +5,202 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nomssc/go-openwrt/tools/rpc"
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	_ Connector = (*ConnectionDefault)(nil)
-	_ Connector = (*ConnectionSSH)(nil)
-)
+func testContext(t *testing.T) context.Context {
+	t.Helper()
 
-type ctxKey struct{}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 
-type fakeInvoker struct {
-	calls     int
-	ctx       context.Context
+	return ctx
+}
+
+type call struct {
 	command   string
 	arguments []string
-	code      int
-	err       error
 }
 
-func (f *fakeInvoker) ProcessContext(ctx context.Context, command string, arguments ...string) (int, error) {
-	f.calls++
-	f.ctx = ctx
-	f.command = command
-	f.arguments = append([]string(nil), arguments...)
+type fakeCaller struct {
+	calls  []call
+	stdout string
+	err    error
 
-	return f.code, f.err
+	closed bool
 }
 
-type fakeConnector struct {
-	route        []string
-	remote       []string
-	routeCalls   int
-	prepareCalls int
-	prepareInput []string
-	closed       bool
-	closeErr     error
+func (f *fakeCaller) Query(command string, arguments []string) (string, error) {
+	return f.QueryContext(context.Background(), command, arguments)
 }
 
-func (f *fakeConnector) Close() error {
+func (f *fakeCaller) QueryContext(_ context.Context, command string, arguments []string) (string, error) {
+	f.calls = append(f.calls, call{command: command, arguments: arguments})
+
+	return f.stdout, f.err
+}
+
+func (f *fakeCaller) Close() error {
 	f.closed = true
 
-	return f.closeErr
+	return f.err
 }
 
-func (f *fakeConnector) Route() []string {
-	f.routeCalls++
+func Test_InitD_Unit(t *testing.T) {
+	t.Parallel()
 
-	return f.route
-}
+	boom := errors.New("boom")
 
-func (f *fakeConnector) PrepareRemote(arguments []string) []string {
-	f.prepareCalls++
-	f.prepareInput = append([]string(nil), arguments...)
+	tests := []struct {
+		name            string
+		target          string
+		callerErr       error
+		run             func(ctx context.Context, i *InitD) error
+		wantArgs        []string
+		wantErrIs       []error
+		wantErrContains string
+	}{
+		// valid service names
+		{
+			name:     "start",
+			target:   "passwall",
+			run:      func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
+			wantArgs: []string{"start"},
+		},
+		{
+			name:     "stop",
+			target:   "passwall",
+			run:      func(ctx context.Context, i *InitD) error { return i.StopContext(ctx) },
+			wantArgs: []string{"stop"},
+		},
+		{
+			name:     "restart",
+			target:   "passwall",
+			run:      func(ctx context.Context, i *InitD) error { return i.RestartContext(ctx) },
+			wantArgs: []string{"restart"},
+		},
+		{
+			name:     "enable",
+			target:   "passwall",
+			run:      func(ctx context.Context, i *InitD) error { return i.EnableContext(ctx) },
+			wantArgs: []string{"enable"},
+		},
+		{
+			name:     "disable",
+			target:   "passwall",
+			run:      func(ctx context.Context, i *InitD) error { return i.DisableContext(ctx) },
+			wantArgs: []string{"disable"},
+		},
 
-	return f.remote
-}
+		// invalid service names
+		{
+			name:      "rejects an empty name",
+			target:    "",
+			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
+			wantErrIs: []error{ErrInvalidArgument, ErrMalformedPath},
+		},
+		{
+			name:      "rejects a dash",
+			target:    "pass-wall",
+			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
+			wantErrIs: []error{ErrInvalidArgument, ErrMalformedPath},
+		},
+		{
+			name:      "rejects a space",
+			target:    "pass wall",
+			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
+			wantErrIs: []error{ErrInvalidArgument, ErrMalformedPath},
+		},
+		{
+			name:      "rejects a path separator",
+			target:    "../passwall",
+			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
+			wantErrIs: []error{ErrInvalidArgument, ErrMalformedPath},
+		},
 
-// actions are the five init.d commands. They differ only in the command name.
-var actions = []struct {
-	name   string
-	action string
-	call   func(*InitD, context.Context) error
-}{
-	{name: "start", action: "start", call: (*InitD).StartContext},
-	{name: "stop", action: "stop", call: (*InitD).StopContext},
-	{name: "restart", action: "restart", call: (*InitD).RestartContext},
-	{name: "enable", action: "enable", call: (*InitD).EnableContext},
-	{name: "disable", action: "disable", call: (*InitD).DisableContext},
+		// caller failures
+		{
+			name:            "wraps a caller error",
+			target:          "passwall",
+			callerErr:       boom,
+			run:             func(ctx context.Context, i *InitD) error { return i.StopContext(ctx) },
+			wantArgs:        []string{"stop"},
+			wantErrIs:       []error{boom},
+			wantErrContains: "init.d: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := &fakeCaller{err: tt.callerErr}
+			i := Open(tt.target, fake)
+
+			err := tt.run(testContext(t), i)
+
+			if len(tt.wantErrIs) != 0 {
+				for _, target := range tt.wantErrIs {
+					require.ErrorIs(t, err, target)
+				}
+
+				if tt.wantErrContains != "" {
+					require.ErrorContains(t, err, tt.wantErrContains)
+				}
+
+				if tt.wantArgs == nil {
+					require.Empty(t, fake.calls, "init.d must not be invoked when validation fails")
+
+					return
+				}
+			} else {
+				require.NoError(t, err)
+			}
+
+			require.Len(t, fake.calls, 1)
+			require.Equal(t, "/etc/init.d/"+tt.target, fake.calls[0].command)
+			require.Equal(t, tt.wantArgs, fake.calls[0].arguments)
+		})
+	}
 }
 
 func Test_Open_Unit(t *testing.T) {
-	// Arrange
-	conn := &fakeConnector{}
+	t.Parallel()
 
-	// Act
-	got := Open("passwall", conn)
+	t.Run("defaults to the local caller", func(t *testing.T) {
+		t.Parallel()
 
-	// Assert
-	require.NotNil(t, got)
-	require.Equal(t, "passwall", got.target)
-	require.Equal(t, "/etc/init.d", got.binary)
-	require.Same(t, conn, got.connection)
-	require.NotNil(t, got.invocation)
-}
+		_, ok := Open("passwall").remote.(*rpc.Default)
+		require.True(t, ok)
+	})
 
-func Test_InitD_Actions_Unit(t *testing.T) {
-	for _, tt := range actions {
-		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{
-				route:  []string{"ssh", "-o", "BatchMode=yes"},
-				remote: []string{"'/etc/init.d/passwall'", "'" + tt.action + "'"},
-			}
-			inv := &fakeInvoker{}
-			d := Open("passwall", conn)
-			d.invocation = inv
-			ctx := context.WithValue(context.Background(), ctxKey{}, tt.name)
+	t.Run("uses the provided caller", func(t *testing.T) {
+		t.Parallel()
 
-			// Act
-			err := tt.call(d, ctx)
+		fake := &fakeCaller{}
 
-			// Assert
-			require.NoError(t, err)
-			require.Equal(t, 1, conn.routeCalls)
-			require.Equal(t, 1, conn.prepareCalls)
-			require.Equal(t, []string{"/etc/init.d/passwall", tt.action}, conn.prepareInput)
-			require.Equal(t, 1, inv.calls)
-			require.Same(t, ctx, inv.ctx)
-			require.Equal(t, "ssh", inv.command)
-			require.Equal(t, []string{
-				"-o", "BatchMode=yes",
-				"'/etc/init.d/passwall'",
-				"'" + tt.action + "'",
-			}, inv.arguments)
-		})
-	}
-}
-
-func Test_InitD_InvalidTarget_Unit(t *testing.T) {
-	for _, tt := range actions {
-		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{}
-			inv := &fakeInvoker{}
-			d := Open("pass-wall", conn)
-			d.invocation = inv
-
-			// Act
-			err := tt.call(d, context.Background())
-
-			// Assert
-			require.ErrorIs(t, err, ErrInvalidArgument)
-			require.ErrorIs(t, err, ErrMalformedPath)
-			require.EqualError(t, err, "init.d: invalid argument, malformed path")
-			require.Zero(t, conn.routeCalls)
-			require.Zero(t, conn.prepareCalls)
-			require.Zero(t, inv.calls)
-		})
-	}
-}
-
-func Test_InitD_BrokenCommand_Unit(t *testing.T) {
-	tests := []struct {
-		name   string
-		route  []string
-		remote []string
-	}{
-		{name: "no credentials and no remote arguments", route: nil, remote: nil},
-		{name: "only the binary", route: []string{"ssh"}, remote: nil},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{route: tt.route, remote: tt.remote}
-			inv := &fakeInvoker{}
-			d := Open("passwall", conn)
-			d.invocation = inv
-
-			// Act
-			err := d.StartContext(context.Background())
-
-			// Assert
-			require.Equal(t, ErrBrokenCommand, err)
-			require.Zero(t, inv.calls)
-		})
-	}
-}
-
-func Test_InitD_ProcessError_Unit(t *testing.T) {
-	errBoom := errors.New("boom")
-
-	tests := []struct {
-		name    string
-		code    int
-		exact   error
-		message string
-	}{
-		{name: "not installed", code: 127, exact: ErrNotInstalled},
-		{name: "connection unavailable", code: 255, exact: ErrConnectionUnavailable},
-		{name: "other failure", code: 1, message: "init.d: boom"},
-		{name: "failure without an exit code", code: 0, message: "init.d: boom"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Arrange
-			conn := &fakeConnector{
-				route:  []string{"ssh"},
-				remote: []string{"'/etc/init.d/passwall'", "'start'"},
-			}
-			inv := &fakeInvoker{code: tt.code, err: errBoom}
-			d := Open("passwall", conn)
-			d.invocation = inv
-
-			// Act
-			err := d.StartContext(context.Background())
-
-			// Assert
-			require.Error(t, err)
-			if tt.exact != nil {
-				require.Equal(t, tt.exact, err)
-				require.NotErrorIs(t, err, errBoom)
-			} else {
-				require.ErrorIs(t, err, errBoom)
-				require.EqualError(t, err, tt.message)
-			}
-		})
-	}
+		require.Equal(t, fake, Open("passwall", fake).remote)
+	})
 }
 
 func Test_InitD_Close_Unit(t *testing.T) {
-	t.Run("closes the connection", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		d := Open("passwall", conn)
+	t.Parallel()
 
-		// Act
-		err := d.Close()
+	t.Run("closes the caller", func(t *testing.T) {
+		t.Parallel()
 
-		// Assert
-		require.NoError(t, err)
-		require.True(t, conn.closed)
+		fake := &fakeCaller{}
+
+		require.NoError(t, Open("passwall", fake).Close())
+		require.True(t, fake.closed)
 	})
 
-	t.Run("returns the connection error", func(t *testing.T) {
-		// Arrange
-		errClose := errors.New("close failed")
-		conn := &fakeConnector{closeErr: errClose}
-		d := Open("passwall", conn)
+	t.Run("propagates the close error", func(t *testing.T) {
+		t.Parallel()
 
-		// Act
-		err := d.Close()
+		boom := errors.New("boom")
 
-		// Assert
-		require.ErrorIs(t, err, errClose)
-		require.True(t, conn.closed)
+		require.ErrorIs(t, Open("passwall", &fakeCaller{err: boom}).Close(), boom)
 	})
-
-	t.Run("uninitialized does not touch the connection", func(t *testing.T) {
-		// Arrange
-		conn := &fakeConnector{}
-		d := &InitD{connection: conn}
-
-		// Act
-		err := d.Close()
-
-		// Assert
-		require.Equal(t, ErrNotInitialized, err)
-		require.False(t, conn.closed)
-	})
-}
-
-func Test_InitD_Uninitialized_Unit(t *testing.T) {
-	// Arrange
-	d := &InitD{}
-
-	for _, tt := range actions {
-		t.Run(tt.name, func(t *testing.T) {
-			// Act
-			err := tt.call(d, context.Background())
-
-			// Assert
-			require.Equal(t, ErrNotInitialized, err)
-		})
-	}
 }

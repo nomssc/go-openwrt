@@ -4,79 +4,87 @@
 // /_//_//_//_/ \__/(_)\_,_/
 
 // Package initd controls services on an OpenWrt device through their
-// /etc/init.d scripts. An InitD value is bound to a single service and exposes
-// the start, stop, restart, enable, and disable actions.
+// /etc/init.d scripts. An [InitD] value is bound to a single service,
+// such as "network" or "firewall", and runs the uci binary through a
+// [Caller], either locally or over SSH.
 package initd
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
-	"github.com/nomssc/go-openwrt/initd/internal/invocation"
-	"github.com/nomssc/go-openwrt/tools/connection"
+	"github.com/nomssc/go-openwrt/tools/rpc"
 	"github.com/nomssc/go-openwrt/tools/validation"
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	binary = "/etc/init.d"
 )
 
 var (
-	// ErrNotInitialized is reported when an InitD that was not created with
-	// Open is used.
-	ErrNotInitialized = errors.New("init.d: not initialized")
-
 	// ErrInvalidArgument is reported when a service name fails validation.
 	ErrInvalidArgument = errors.New("init.d: invalid argument")
-
 	// ErrMalformedPath is reported alongside ErrInvalidArgument when the
 	// service name contains characters outside the accepted set.
 	ErrMalformedPath = errors.New("malformed path")
-
-	// ErrBrokenCommand is reported when no command could be assembled.
-	ErrBrokenCommand = errors.New("init.d: broken command")
-
-	// ErrNotInstalled is reported when the init.d script does not exist on the
-	// device.
-	ErrNotInstalled = errors.New("init.d: not installed")
-
-	// ErrConnectionUnavailable is reported when the device cannot be reached.
-	ErrConnectionUnavailable = errors.New("init.d: connection unavailable")
 )
 
-// Invoker runs a command and returns its exit code and any error. The
-// production implementation executes the command through os/exec.
-type Invoker interface {
-	ProcessContext(ctx context.Context, command string, arguments ...string) (int, error)
-}
-
-// Connector describes the transport an InitD uses to reach the device. It is
-// satisfied by the ConnectionDefault and ConnectionSSH adapters below.
-type Connector interface {
+// Caller runs an external command and returns its trimmed standard output.
+// QueryContext must stop the command and wrap [context.Context.Err] when ctx is
+// done. Implementations must be safe for concurrent use.
+type Caller interface {
+	Query(command string, arguments []string) (string, error)
+	QueryContext(ctx context.Context, command string, arguments []string) (string, error)
 	Close() error
-	Route() []string
-	PrepareRemote(arguments []string) []string
 }
 
-// ConnectionDefault adapts the local connection from the connection package to
-// the Connector interface.
-type ConnectionDefault struct {
-	*connection.ConnectionDefault
+// SSHConfig configures an [SSH] caller.
+type SSHConfig struct {
+	// User is the remote login name.
+	User string
+	// Host is the remote host or IP address.
+	Host string
+	// Port is the remote TCP port.
+	Port string
+
+	// Auth lists the authentication methods offered to the server.
+	Auth []ssh.AuthMethod
+
+	// Callback verifies the server host key. It must not be nil.
+	Callback ssh.HostKeyCallback
+
+	// Timeout bounds the initial TCP dial.
+	Timeout time.Duration
 }
 
-// NewConnectionDefault returns an InitD connection that runs commands on the
-// local machine.
-func NewConnectionDefault() *ConnectionDefault {
-	return &ConnectionDefault{connection.NewConnectionDefault()}
+// SSH is a [Caller] that controls init.d services over an SSH connection. It is
+// safe for concurrent use and must be closed with [rpc.SSH.Close] when no
+// longer needed.
+type SSH struct {
+	*rpc.SSH
 }
 
-// ConnectionSSH adapts the SSH connection from the connection package to the
-// Connector interface.
-type ConnectionSSH struct {
-	*connection.ConnectionSSH
-}
+// NewRPCSSH connects to an OpenWrt device over SSH and returns a caller bound to
+// it. The caller must be closed when no longer needed.
+func NewRPCSSH(config SSHConfig) (*SSH, error) {
+	r, err := rpc.NewSSH(rpc.SSHConfig{
+		User: config.User,
+		Host: config.Host,
+		Port: config.Port,
+		Auth: config.Auth,
 
-// NewConnectionSSH returns an InitD connection that runs commands on the device
-// at address over SSH as user, authenticating with the private key at key.
-func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH {
-	return &ConnectionSSH{connection.NewConnectionSSH(user, address, port, key)}
+		Callback: config.Callback,
+
+		Timeout: config.Timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &SSH{SSH: r}, nil
 }
 
 // InitD controls a single OpenWrt service through its /etc/init.d script. Use
@@ -84,69 +92,55 @@ func NewConnectionSSH(user, address string, port int, key string) *ConnectionSSH
 type InitD struct {
 	target string
 
-	invocation Invoker
-
-	connection Connector
-
-	binary    string
-	authentic bool
+	remote Caller
 }
 
 // Open returns an InitD bound to the service named target, such as "passwall",
 // and to the given connection.
-func Open(target string, connection Connector) *InitD {
-	initd := &InitD{
-		target: target,
+func Open(target string, remote ...Caller) *InitD {
+	var r Caller
 
-		invocation: invocation.New(),
-
-		connection: connection,
-
-		binary:    "/etc/init.d",
-		authentic: true,
+	if len(remote) != 0 {
+		r = remote[0]
 	}
 
-	return initd
+	if r == nil {
+		r = rpc.NewDefault()
+	}
+
+	i := &InitD{
+		target: target,
+
+		remote: r,
+	}
+
+	return i
 }
 
 // Close releases the connection held by the InitD. The InitD must not be used
 // after Close returns.
 func (i *InitD) Close() error {
-	if !i.authentic {
-		return ErrNotInitialized
+	err := i.remote.Close()
+	if err != nil {
+		return err
 	}
 
-	return i.connection.Close()
+	return nil
 }
 
 // StartContext starts the service.
 func (i *InitD) StartContext(ctx context.Context) error {
-	if !i.authentic {
-		return ErrNotInitialized
-	}
-
 	if !validation.IsValidKey(i.target) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := i.connection.Route()
-
-	remote := i.connection.PrepareRemote([]string{
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"start",
-	})
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	code, err := i.invocation.ProcessContext(ctx, command[0], command[1:]...)
+	_, err := i.remote.QueryContext(
+		ctx,
+		fmt.Sprintf("%s/%s", binary, i.target),
+		[]string{"start"},
+	)
 	if err != nil {
-		return handleError(code, err)
+		return fmt.Errorf("init.d: %w", err)
 	}
 
 	return nil
@@ -154,32 +148,17 @@ func (i *InitD) StartContext(ctx context.Context) error {
 
 // StopContext stops the service.
 func (i *InitD) StopContext(ctx context.Context) error {
-	if !i.authentic {
-		return ErrNotInitialized
-	}
-
 	if !validation.IsValidKey(i.target) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := i.connection.Route()
-
-	remote := i.connection.PrepareRemote([]string{
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"stop",
-	})
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	code, err := i.invocation.ProcessContext(ctx, command[0], command[1:]...)
+	_, err := i.remote.QueryContext(
+		ctx,
+		fmt.Sprintf("%s/%s", binary, i.target),
+		[]string{"stop"},
+	)
 	if err != nil {
-		return handleError(code, err)
+		return fmt.Errorf("init.d: %w", err)
 	}
 
 	return nil
@@ -187,32 +166,17 @@ func (i *InitD) StopContext(ctx context.Context) error {
 
 // RestartContext restarts the service.
 func (i *InitD) RestartContext(ctx context.Context) error {
-	if !i.authentic {
-		return ErrNotInitialized
-	}
-
 	if !validation.IsValidKey(i.target) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := i.connection.Route()
-
-	remote := i.connection.PrepareRemote([]string{
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"restart",
-	})
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	code, err := i.invocation.ProcessContext(ctx, command[0], command[1:]...)
+	_, err := i.remote.QueryContext(
+		ctx,
+		fmt.Sprintf("%s/%s", binary, i.target),
+		[]string{"restart"},
+	)
 	if err != nil {
-		return handleError(code, err)
+		return fmt.Errorf("init.d: %w", err)
 	}
 
 	return nil
@@ -220,32 +184,17 @@ func (i *InitD) RestartContext(ctx context.Context) error {
 
 // EnableContext enables the service so it starts automatically on boot.
 func (i *InitD) EnableContext(ctx context.Context) error {
-	if !i.authentic {
-		return ErrNotInitialized
-	}
-
 	if !validation.IsValidKey(i.target) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := i.connection.Route()
-
-	remote := i.connection.PrepareRemote([]string{
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"enable",
-	})
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	code, err := i.invocation.ProcessContext(ctx, command[0], command[1:]...)
+	_, err := i.remote.QueryContext(
+		ctx,
+		fmt.Sprintf("%s/%s", binary, i.target),
+		[]string{"enable"},
+	)
 	if err != nil {
-		return handleError(code, err)
+		return fmt.Errorf("init.d: %w", err)
 	}
 
 	return nil
@@ -254,44 +203,18 @@ func (i *InitD) EnableContext(ctx context.Context) error {
 // DisableContext disables the service so it no longer starts automatically on
 // boot.
 func (i *InitD) DisableContext(ctx context.Context) error {
-	if !i.authentic {
-		return ErrNotInitialized
-	}
-
 	if !validation.IsValidKey(i.target) {
 		return fmt.Errorf("%w, %w", ErrInvalidArgument, ErrMalformedPath)
 	}
 
-	credentials := i.connection.Route()
-
-	remote := i.connection.PrepareRemote([]string{
-		fmt.Sprintf("%s/%s", i.binary, i.target),
-		"disable",
-	})
-
-	command := make([]string, 0, len(credentials)+len(remote))
-	command = append(command, credentials...)
-	command = append(command, remote...)
-
-	if len(command) < 2 {
-		return ErrBrokenCommand
-	}
-
-	code, err := i.invocation.ProcessContext(ctx, command[0], command[1:]...)
+	_, err := i.remote.QueryContext(
+		ctx,
+		fmt.Sprintf("%s/%s", binary, i.target),
+		[]string{"disable"},
+	)
 	if err != nil {
-		return handleError(code, err)
+		return fmt.Errorf("init.d: %w", err)
 	}
 
 	return nil
-}
-
-func handleError(code int, err error) error {
-	switch code {
-	case 127:
-		return ErrNotInstalled
-	case 255:
-		return ErrConnectionUnavailable
-	}
-
-	return fmt.Errorf("init.d: %w", err)
 }

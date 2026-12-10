@@ -209,24 +209,16 @@ func parseList(raw string) []string {
 		return nil
 	}
 
-	splitted := strings.Split(trimmed, "' '")
-
 	var list []string
 
-	for k := 0; k < len(splitted); k++ {
-		value := splitted[k]
-		if strings.TrimSpace(value) == "" {
-			continue
+	for _, piece := range strings.Split(trimmed, delimiter) {
+		value := strings.TrimSpace(piece)
+
+		if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
+			value = value[1 : len(value)-1]
 		}
 
-		if k == 0 {
-			value = strings.TrimPrefix(value, "'")
-		}
-		if k == len(splitted)-1 {
-			value = strings.TrimSuffix(value, "'")
-		}
-
-		value = sanitize(value)
+		value = strings.ReplaceAll(value, `'\''`, `'`)
 		if value == "" {
 			continue
 		}
