@@ -12,8 +12,8 @@
 </h6>
 
 <h6 align="center">
-	<a href="https://github.com/nomssc/go-openwrt/releases/latest"><img src="https://img.shields.io/github/v/release/nomssc/go-openwrt?colorA=F1F1F3&colorB=37383F&style=for-the-badge"></a>
-	<a href="LICENSE"><img src="https://img.shields.io/static/v1.svg?style=for-the-badge&label=License&message=MIT&logoColor=d9e0ee&colorA=F1F1F3&colorB=37383F"/></a>
+	<a href="https://github.com/nomssc/go-openwrt/releases/latest"><img src="https://img.shields.io/github/v/release/nomssc/go-openwrt?colorA=F1F1F3&colorB=5DD5EC&style=for-the-badge"></a>
+	<a href="LICENSE"><img src="https://img.shields.io/static/v1.svg?style=for-the-badge&label=License&message=MIT&logoColor=d9e0ee&colorA=F1F1F3&colorB=5DD5EC"/></a>
 </h6>
 
 &nbsp;
