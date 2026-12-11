@@ -1,4 +1,4 @@
-name: ci
+name: features
 
 on:
   push:
@@ -23,12 +23,12 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: check go.mod is tidy
+      - name: go mod tidy
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
 
-      - name: check formatting
+      - name: gofmt
         run: |
           unformatted="$(gofmt -s -l .)"
           if [ -n "$unformatted" ]; then
@@ -37,7 +37,7 @@ jobs:
             exit 1
           fi
 
-      - name: run go vet
+      - name: go vet
         run: go vet ./...
 
       - name: golangci-lint
@@ -55,7 +55,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: test
+      - name: go test
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: upload coverage
@@ -85,7 +85,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: build
+      - name: go build
         env:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
