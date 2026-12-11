@@ -1,14 +1,14 @@
 <h3 align="center">
-  <img src="assets/logo.webp" width="150"/><br/>
-  go-openwrt
+  	<img src="assets/logo.webp" width="150"/><br/>
+  	go-openwrt
 </h3>
 
 <h6 align="center">
-  <a href="#-prerequisites">Prerequisites</a>
-  ·
-  <a href="#-tools">Tools</a>
-  ·
-  <a href="#-contributions">Contributions</a>
+  	Interaction with OpenWrt made easier!
+</h6>
+
+<h6 align="center">
+	<a href="#-where-it-came-from">Where it came from?</a> · <a href="#-before-we-begin">Before we begin...</a> · <a href="#-whats-inside">What’s inside?</a> · <a href="#-also">Also!</a> · <a href="#-also">Have an idea?</a> · <a href="#-thanks-to">Thanks to...</a>
 </h6>
 
 <h6 align="center">
@@ -18,82 +18,63 @@
 
 &nbsp;
 
-<p align="center">
-  OpenWrt is configured and controlled through small command-line tools. Automating them from Go usually means hand-building command strings, quoting arguments for a remote shell, and parsing text output. It's easy to get wrong and tedious to repeat. This package wraps those tools in a typed, tested Go API. The library does not use cgo or libuci. It runs the real binaries on the device, so it behaves like the tools you already know. Each tool takes a connection that decides where commands run.
-</p>
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Wood.png" alt="Wood" width="25"/> Where it came from?
 
-<p align="center">
-  Try it yourself!
-</p>
+Have you ever tried writing a program that interacts with services on an OpenWrt-based router? If so, you know all too well how much preparation is required to ensure the code is testable, maintainable, and reusable...
+
+After encountering this challenge while developing a package to interface with Passwall, I decided to create a wrapper for the utilities that come pre-installed on all OpenWrt devices. That is how this package came to life.
+
+It’s a small project, but a very useful one! Give it a try yourself!
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Droplet.png" alt="Droplet" width="20"/> Prerequisites
- 
-- Go 1.22+.
-- A router running under OpenWrt.
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/High%20Voltage.png" alt="High Voltage" width="25"/> Before we begin...
 
-<details>
-  <summary>On The Box</summary>
+> [!IMPORTANT]<br>
+> Naturally, you will need a router running OpenWrt with the necessary utilities pre-installed. But since you’ve found your way here, I assume that requirement is already met.
 
-  Your program must be compiled for the router's OS and architecture, for example `GOOS=linux GOARCH=mipsle` for many MIPS devices. Check your device's architecture before building.
-  
-</details>
- 
-<details>
-  <summary>Remote</summary>
-
-  - The `ssh` client must be installed on the machine running your program.
-  - The device must be reachable at the address and port you give, with an SSH server enabled.
-  - Key-based authentication must be set up. The library does not use passwords or interactive prompts, so the private key you pass must already be authorized on the device.
-  
-</details>
+- Go 1.22+
  
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Hammer%20and%20Wrench.png" alt="Hammer and Wrench" width="20"/> Tools
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Hammer%20and%20Wrench.png" alt="Hammer and Wrench" width="25"/> What’s inside?
 
-**go-openwrt** currently provides two tools, each in its own package. Find out more about each below!
+> [!WARNING]<br>
+> Packages are tested on OpenWrt 23.05. If you used it with earlier or older releases, please let me know!
 
-#### [uci](https://pkg.go.dev/github.com/nomssc/go-openwrt/uci)
- 
-Package **uci** reads and writes OpenWrt's [Unified Configuration Interface](https://openwrt.org/docs/guide-user/base-system/uci). A `UCI` value is bound to one configuration, such as `network` or `firewall`, and runs the UCI binary through a `Connector`, either locally or over SSH. Output from `show` and get is parsed into the `Config`, `Section`, and `Option` models.
+At the moment, the package supports several utilities, all of which are listed below. Within each section, you will also find helpful usage examples!
+
+Package [uci](https://pkg.go.dev/github.com/nomssc/go-openwrt/uci) reads and writes OpenWrt's [Unified Configuration Interface](https://openwrt.org/docs/guide-user/base-system/uci). One instance is bound to one configuration, such as `network` or `firewall`, and runs the UCI binary through a `Caller`, either locally or remotely. It support almost every command you'd send to UCI, while querying directly. Output from `show` and `get` is parsed into the `Config`, `Section`, and `Option` models, each with it's own useful methods for searching, sorting or acquiring entries and values.
 
 ```sh
 go get github.com/nomssc/go-openwrt/uci
 ```
  
 <details>
-  <summary>Usage</summary>
+	<summary>Usage</summary>
 
 ```go
 package main
- 
+
 import (
 	"context"
 	"fmt"
 	"log"
-	"time"
- 
+
 	"github.com/nomssc/go-openwrt/uci"
 )
- 
-func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
- 
-	// Open the "network" configuration on a remote device over SSH.
-	conn := uci.NewConnectionSSH("root", "192.168.1.1", 22, "/home/me/.ssh/id_ed25519")
 
-	network := uci.Open("network", conn)
+func main() {
+	ctx := context.Background()
+
+	network := uci.New("network")
 	defer network.Close()
- 
-	// Read the whole configuration.
+
 	config, err := network.ShowContext(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
- 
+
 	lan, ok := config.Section("lan")
 	if ok {
 		proto, ok := lan.Option("proto")
@@ -101,14 +82,13 @@ func main() {
 			fmt.Println("lan proto:", proto.Value())
 		}
 	}
- 
-	// Change a value, then commit it.
-	err = network.SetContext(ctx, "static", "lan", "proto")
+
+	err := network.SetContext(ctx, "static", "lan", "proto")
 	if err != nil {
 		log.Fatal(err)
 	}
- 
-	err = network.CommitContext(ctx)
+
+	err := network.CommitContext(ctx, "lan")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -116,46 +96,38 @@ func main() {
 ```
   
 </details>
-
-#### [initd](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd)
  
-Package **initd** controls services on an OpenWrt device through their [/etc/init.d scripts](https://openwrt.org/docs/techref/initscripts). An `InitD` value is bound to a single service and exposes the `start`, `stop`, `restart`, `enable`, and `disable` action.
+Package [initd](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd) controls services on an OpenWrt device through their [/etc/init.d scripts](https://openwrt.org/docs/techref/initscripts). One instance is bound to one configuration, such as `network` or `firewall`, and runs scripts through a `Caller`, either locally or remotely.
 
 ```sh
 go get github.com/nomssc/go-openwrt/initd
 ```
 
 <details>
-  <summary>Usage</summary>
+	<summary>Usage</summary>
 
 ```go
 package main
- 
+
 import (
 	"context"
 	"log"
-	"time"
- 
+
 	"github.com/nomssc/go-openwrt/initd"
 )
- 
-func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
- 
-	// Control the "dnsmasq" service on a remote device over SSH.
-	conn := initd.NewConnectionSSH("root", "192.168.1.1", 22, "/home/me/.ssh/id_ed25519")
 
-	dnsmasq := initd.Open("dnsmasq", conn)
+func main() {
+	ctx := context.Background()
+
+	dnsmasq := initd.New("dnsmasq")
 	defer dnsmasq.Close()
- 
-	// Restart it, and make sure it starts on boot.
+
 	err := dnsmasq.RestartContext(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
- 
-	err = dnsmasq.EnableContext(ctx)
+
+	err := dnsmasq.EnableContext(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -166,19 +138,36 @@ func main() {
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Hand%20gestures/Clapping%20Hands%20Light%20Skin%20Tone.png" alt="Clapping Hands Light Skin Tone" width="20"/> Contributions
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Satellite.png" alt="Satellite" width="25"/> Also!
 
-Contributions are welcome, whether it's a bug report, an idea, a documentation fix, or a pull request.
+Tools created to make this project possible are made public. Let's dive deeper.
 
-- Found a bug or have an idea? Open an issue describing what you expected and what happened. If it involves a specific OpenWrt version or UCI output, include it.
-- Want to send code? For anything sizeable, please open an issue first so we can agree on the approach.
+[rpc](https://pkg.go.dev/github.com/nomssc/go-openwrt/tools/rpc) tool runs external commands locally or remotely and returns their trimmed output. It is the transport shared by packages, with `Default` for local execution and `SSH` for a persistent remote connection.
 
+```sh
+go get github.com/nomssc/go-openwrt/tools/rpc
+```
+
+[validation](https://pkg.go.dev/github.com/nomssc/go-openwrt/tools/validation) tool checks the identifiers used by OpenWrt's UCI and init.d interfaces. It checks are intentionally strict: every accepted value consists only of ASCII letters, digits, and underscores, so validated input is safe to pass to a shell.
+
+```sh
+go get github.com/nomssc/go-openwrt/tools/validation
+```
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/People/Man%20Zombie.png" alt="Man Zombie" width="20"/> Author
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Hand%20gestures/Clapping%20Hands%20Light%20Skin%20Tone.png" alt="Clapping Hands Light Skin Tone" width="25"/> Have an idea?
 
-[@nomssc](https://github.com/nomssc)
+Contributions are welcome, whether it's a bug report, an idea, a documentation fix, or a pull request.
+
+- Found a bug? Open an issue describing what you expected and what happened. If it involves a specific OpenWrt version or UCI output, include it.
+- Want to send code? For anything sizeable, please open an issue first so we can agree on the approach.
+
+&nbsp;
+
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/People/Man%20Zombie.png" alt="Man Zombie" width="25"/> Thanks to...
+
+- [@nomssc](https://github.com/nomssc)
 
 &nbsp;
 
