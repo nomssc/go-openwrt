@@ -128,6 +128,31 @@ func (i *InitD) Close() error {
 	return nil
 }
 
+// Start is a no Context variation of [InitD.StartContext].
+func (i *InitD) Start() error {
+	return i.StartContext(context.Background())
+}
+
+// Stop is a no Context variation of [InitD.StopContext].
+func (i *InitD) Stop() error {
+	return i.StopContext(context.Background())
+}
+
+// Restart is a no Context variation of [InitD.RestartContext].
+func (i *InitD) Restart() error {
+	return i.RestartContext(context.Background())
+}
+
+// Enable is a no Context variation of [InitD.EnableContext].
+func (i *InitD) Enable() error {
+	return i.EnableContext(context.Background())
+}
+
+// Disable is a no Context variation of [InitD.DisableContext].
+func (i *InitD) Disable() error {
+	return i.DisableContext(context.Background())
+}
+
 // StartContext starts the service.
 func (i *InitD) StartContext(ctx context.Context) error {
 	if !validation.IsValidKey(i.target) {
