@@ -40,7 +40,7 @@ It’s a small project, but a very useful one! Give it a try yourself!
 ### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Hammer%20and%20Wrench.png" alt="Hammer and Wrench" width="25"/> What’s inside?
 
 > [!WARNING]<br>
-> Packages are tested on OpenWrt 23.05. If you used it with earlier or older releases, please let me know!
+> Packages are tested on OpenWrt 23.05. If you used it with earlier or later releases, please let me know!
 
 At the moment, the package supports several utilities, all of which are listed below. Within each section, you will also find helpful usage examples!
 
