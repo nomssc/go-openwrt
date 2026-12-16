@@ -157,6 +157,51 @@ func (u *UCI) Close() error {
 	return nil
 }
 
+// Commit is a no Context variation of [UCI.CommitContext].
+func (u *UCI) Commit(path ...string) error {
+	return u.CommitContext(context.Background(), path...)
+}
+
+// Revert is a no Context variation of [UCI.RevertContext].
+func (u *UCI) Revert(path ...string) error {
+	return u.RevertContext(context.Background(), path...)
+}
+
+// Add is a no Context variation of [UCI.AddContext].
+func (u *UCI) Add(tt string) (string, error) {
+	return u.AddContext(context.Background(), tt)
+}
+
+// Delete is a no Context variation of [UCI.DeleteContext].
+func (u *UCI) Delete(path ...string) error {
+	return u.DeleteContext(context.Background(), path...)
+}
+
+// Set is a no Context variation of [UCI.SetContext].
+func (u *UCI) Set(value string, path ...string) error {
+	return u.SetContext(context.Background(), value, path...)
+}
+
+// AddList is a no Context variation of [UCI.AddListContext].
+func (u *UCI) AddList(value string, path ...string) error {
+	return u.AddListContext(context.Background(), value, path...)
+}
+
+// DeleteList is a no Context variation of [UCI.DeleteListContext].
+func (u *UCI) DeleteList(value string, path ...string) error {
+	return u.DeleteListContext(context.Background(), value, path...)
+}
+
+// Show is a no Context variation of [UCI.ShowContext].
+func (u *UCI) Show(path ...string) (Config, error) {
+	return u.ShowContext(context.Background(), path...)
+}
+
+// Get is a no Context variation of [UCI.GetContext].
+func (u *UCI) Get(path ...string) ([]string, error) {
+	return u.GetContext(context.Background(), path...)
+}
+
 // CommitContext writes pending changes to disk. With no path it commits the
 // whole configuration; otherwise it commits the given path.
 func (u *UCI) CommitContext(ctx context.Context, path ...string) error {
