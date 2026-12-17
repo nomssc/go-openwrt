@@ -44,7 +44,7 @@ It’s a small project, but a very useful one! Give it a try yourself!
 
 At the moment, the package supports several utilities, all of which are listed below. Within each section, you will also find helpful usage examples!
 
-Package [uci](https://pkg.go.dev/github.com/nomssc/go-openwrt/uci) reads and writes OpenWrt's [Unified Configuration Interface](https://openwrt.org/docs/guide-user/base-system/uci). One instance is bound to one configuration, such as `network` or `firewall`, and runs the UCI binary through a `Caller`, either locally or remotely. It support almost every command you'd send to UCI, while querying directly. Output from `show` and `get` is parsed into the `Config`, `Section`, and `Option` models, each with it's own useful methods for searching, sorting or acquiring entries and values.
+Package [`uci`](https://pkg.go.dev/github.com/nomssc/go-openwrt/uci) reads and writes OpenWrt's [Unified Configuration Interface](https://openwrt.org/docs/guide-user/base-system/uci). One instance is bound to one configuration, such as `network` or `firewall`, and runs the UCI binary through a `Caller`, either locally or remotely. It support almost every command you'd send to UCI, while querying directly. Output from `show` and `get` is parsed into the `Config`, `Section`, and `Option` models, each with it's own useful methods for searching, sorting or acquiring entries and values.
 
 ```sh
 go get github.com/nomssc/go-openwrt/uci
@@ -97,7 +97,7 @@ func main() {
   
 </details>
  
-Package [initd](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd) controls services on an OpenWrt device through their [/etc/init.d scripts](https://openwrt.org/docs/techref/initscripts). One instance is bound to one configuration, such as `network` or `firewall`, and runs scripts through a `Caller`, either locally or remotely.
+Package [`initd`](https://pkg.go.dev/github.com/nomssc/go-openwrt/initd) controls services on an OpenWrt device through their [/etc/init.d scripts](https://openwrt.org/docs/techref/initscripts). One instance is bound to one configuration, such as `network` or `firewall`, and runs scripts through a `Caller`, either locally or remotely.
 
 ```sh
 go get github.com/nomssc/go-openwrt/initd
@@ -142,13 +142,13 @@ func main() {
 
 Tools created to make this project possible are made public. Let's dive deeper.
 
-[rpc](https://pkg.go.dev/github.com/nomssc/go-openwrt/tools/rpc) tool runs external commands locally or remotely and returns their trimmed output. It is the transport shared by packages, with `Default` for local execution and `SSH` for a persistent remote connection.
+[`rpc`](https://pkg.go.dev/github.com/nomssc/go-openwrt/tools/rpc) tool runs external commands locally or remotely and returns their trimmed output. It is the transport shared by packages, with `Default` for local execution and `SSH` for a persistent remote connection.
 
 ```sh
 go get github.com/nomssc/go-openwrt/tools/rpc
 ```
 
-[validation](https://pkg.go.dev/github.com/nomssc/go-openwrt/tools/validation) tool checks the identifiers used by OpenWrt's UCI and init.d interfaces. It checks are intentionally strict: every accepted value consists only of ASCII letters, digits, and underscores, so validated input is safe to pass to a shell.
+[`validation`](https://pkg.go.dev/github.com/nomssc/go-openwrt/tools/validation) tool checks the identifiers used by OpenWrt's UCI and init.d interfaces. It checks are intentionally strict: every accepted value consists only of ASCII letters, digits, and underscores, so validated input is safe to pass to a shell.
 
 ```sh
 go get github.com/nomssc/go-openwrt/tools/validation
