@@ -1,3 +1,5 @@
+&nbsp;
+
 <h3 align="center">
 	<img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Crossed%20Swords.png" alt="Crossed Swords" width="100"/>
 </h3>
@@ -9,8 +11,6 @@
 <h6 align="center">
 	Be kind, be curious, be nice to each other!
 </h6>
-
-&nbsp;
 
 <h6 align="center">
 	<a href="#-why-this-exists">Why this exists?</a> · <a href="#-what-were-about">What we’re about?</a> · <a href="#-whats-not-okay">What’s not okay?</a> · <a href="#-seen-something">Seen something?</a> · <a href="#-what-happens-next">What happens next?</a>
