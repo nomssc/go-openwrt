@@ -26,8 +26,7 @@ Security fixes are released for the **latest release only**. If you're on an old
 
 ### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/People/Technologist.png" alt="Technologist" width="25"/> How to report?
 
-> [!IMPORTANT]<br>
-> Please don't report security issues in public issues, discussions, or pull requests. Public reports can put everyone using the project at risk.
+Please don't report security issues in public issues, discussions, or pull requests. Public reports can put everyone using the project at risk.
 
 Use GitHub's private vulnerability reporting instead:
 
