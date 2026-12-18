@@ -156,21 +156,6 @@ go get github.com/nomssc/go-openwrt/tools/validation
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Hand%20gestures/Clapping%20Hands%20Light%20Skin%20Tone.png" alt="Clapping Hands Light Skin Tone" width="25"/> Have an idea?
-
-Contributions are welcome, whether it's a bug report, an idea, a documentation fix, or a pull request.
-
-- Found a bug? Open an issue describing what you expected and what happened. If it involves a specific OpenWrt version or UCI output, include it.
-- Want to send code? For anything sizeable, please open an issue first so we can agree on the approach.
-
-&nbsp;
-
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/People/Man%20Zombie.png" alt="Man Zombie" width="25"/> Thanks to...
-
-- [@nomssc](https://github.com/nomssc)
-
-&nbsp;
-
 <p align="center">
 	Copyright &copy; 2026
 </p>
