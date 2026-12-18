@@ -1,4 +1,5 @@
 <h3 align="center">
+	<img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Crossed%20Swords.png" alt="Crossed Swords" width="100"/><br/>
 	Code of Conduct
 </h3>
 
@@ -7,12 +8,12 @@
 </h6>
 
 <h6 align="center">
-	<a href="#-why-this-exists">Why this exists?</a> · <a href="#-what-we-are-about">What we’re about</a> · <a href="#-whats-not-okay">What’s not okay</a> · <a href="#-seen-something">Seen something?</a> · <a href="#-what-happens-next">What happens next?</a>
+	<a href="#-why-this-exists">Why this exists?</a> · <a href="#-what-were-about">What we’re about?</a> · <a href="#-whats-not-okay">What’s not okay?</a> · <a href="#-seen-something">Seen something?</a> · <a href="#-what-happens-next">What happens next?</a>
 </h6>
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Smilies/Smiling%20Face%20with%20Hearts.png" alt="Smiling Face with Hearts" width="25"/> Why this exists?
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Smilies/Relieved%20Face.png" alt="Relieved Face" width="25" height="25"/> Why this exists?
 
 Open source works best when people feel comfortable showing up, asking questions, and sharing half-baked ideas. This page is here to keep it that way.
 
@@ -20,10 +21,9 @@ It's short on purpose. No legal maze, just a few honest expectations for everyon
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Smilies/Smiling%20Face%20with%20Smiling%20Eyes.png" alt="Smiling Face with Smiling Eyes" width="25"/> What we’re about
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Smilies/White%20Heart.png" alt="White Heart" width="25"/> What we’re about?
 
-> [!IMPORTANT]<br>
-> Treat others the way you'd like to be treated. Everything below is just that idea, spelled out.
+Treat others the way you'd like to be treated. Everything below is just that idea, spelled out.
 
 - Be respectful. Disagree with ideas as hard as you like, but never attack the person.
 - Be patient. Everyone started somewhere, and a "basic" question is only basic if you already know the answer.
@@ -33,10 +33,9 @@ It's short on purpose. No legal maze, just a few honest expectations for everyon
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Police%20Car%20Light.png" alt="Police Car Light" width="25"/> What’s not okay
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Smilies/Bomb.png" alt="Bomb" width="25"/> What’s not okay?
 
-> [!WARNING]<br>
-> Behavior like this is not welcome here, no matter who it comes from or how long they've been around.
+Behavior like this is not welcome here, no matter who it comes from or how long they've been around.
 
 - Harassment, insults, threats, or personal attacks.
 - Discrimination or demeaning comments about who someone is, including their background, identity, beliefs, abilities, or appearance.
@@ -47,11 +46,11 @@ It's short on purpose. No legal maze, just a few honest expectations for everyon
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Envelope.png" alt="Envelope" width="25"/> Seen something?
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Smilies/Face%20with%20Head-Bandage.png" alt="Face with Head-Bandage" width="25"/> Seen something?
 
 If you've experienced or witnessed behavior that breaks this code, please let us know by email:
 
-**`<your-email@example.com>`**
+`nomssc@mail.ru`
 
 Please don't report conduct problems in public issues or discussions. Email keeps things private for everyone involved. A good report includes what happened, where it happened, and who was involved. Links or screenshots help, but aren't required.
 
@@ -59,7 +58,7 @@ Your report stays private. Only the people who need to handle it will see it, an
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Hammer%20and%20Wrench.png" alt="Hammer and Wrench" width="25"/> What happens next?
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Magnifying%20Glass%20Tilted%20Right.png" alt="Magnifying Glass Tilted Right" width="25"/> What happens next?
 
 Every report is read and taken seriously. Maintainers decide how to respond case by case, using their best judgment. That might be a friendly word, a request to change course, removing a comment or contribution, or, when it's warranted, a ban from the project.
 
