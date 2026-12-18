@@ -1,5 +1,8 @@
 <h3 align="center">
-	<img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Crossed%20Swords.png" alt="Crossed Swords" width="100"/><br/><br/>
+	<img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Crossed%20Swords.png" alt="Crossed Swords" width="100"/>
+</h3>
+
+<h3 align="center">
 	Code of Conduct
 </h3>
 
