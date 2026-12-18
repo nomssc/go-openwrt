@@ -1,16 +1,16 @@
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Memo.png" alt="Memo" width="25"/> Description
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Spiral%20Notepad.png" alt="Spiral Notepad" width="25"/> What was done?
 
 <!-- What does this PR change, and why? A few sentences is plenty. -->
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Link.png" alt="Link" width="25"/> Linked issue
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Light%20Bulb.png" alt="Light Bulb" width="25"/> Does it address an issue?
 
 <!-- If this relates to an issue, link it, e.g. "Closes #123". Otherwise write "None". -->
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Wrench.png" alt="Wrench" width="25"/> Type of change
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Bow%20and%20Arrow.png" alt="Bow and Arrow" width="25"/> Direction
 
 <!-- Tick the one that fits best. -->
 
@@ -29,10 +29,14 @@
 
 &nbsp;
 
-### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Symbols/Check%20Mark%20Button.png" alt="Check Mark Button" width="25"/> Checklist
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/People/Technologist.png" alt="Technologist" width="25"/> Checklist
 
-- [ ] I followed the existing code style.
-- [ ] It builds and runs.
-- [ ] I updated the docs if needed.
 - [ ] I read the contributing guide.
-- [ ] If I used AI tools, I understand the code and have tested it myself.
+- [ ] I followed the existing code style.
+
+&nbsp;
+
+### <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Satellite.png" alt="Satellite" width="25"/> Usage of AI
+
+- [ ] AI tools were used to make this change.
+- [ ] I understand the code and have tested it myself.
