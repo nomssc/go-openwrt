@@ -4,7 +4,7 @@
 </h3>
 
 <h6 align="center">
-  	Interaction with OpenWrt made easier!
+  	Idiomatic Go bindings for OpenWrt
 </h6>
 
 <h6 align="center">
