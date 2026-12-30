@@ -129,49 +129,49 @@ func Test_UCI_Unit(t *testing.T) {
 			run: func(t *testing.T, u *UCI) error {
 				return u.CommitContext(testContext(t), "la-n")
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 		{
 			name: "revert rejects an invalid path",
 			run: func(t *testing.T, u *UCI) error {
 				return u.RevertContext(testContext(t), "la-n")
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 		{
 			name: "delete requires a path beyond the configuration",
 			run: func(t *testing.T, u *UCI) error {
 				return u.DeleteContext(testContext(t))
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 		{
 			name: "set requires a section and an option",
 			run: func(t *testing.T, u *UCI) error {
 				return u.SetContext(testContext(t), "static", "lan")
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 		{
 			name: "set rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
 				return u.SetContext(testContext(t), " ", "lan", "proto")
 			},
-			wantErr: ErrMalformedValue,
+			wantErr: ErrNoValue,
 		},
 		{
 			name: "add list rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
 				return u.AddListContext(testContext(t), "", "lan", "dns")
 			},
-			wantErr: ErrMalformedValue,
+			wantErr: ErrNoValue,
 		},
 		{
 			name: "delete list rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
 				return u.DeleteListContext(testContext(t), "\t", "lan", "dns")
 			},
-			wantErr: ErrMalformedValue,
+			wantErr: ErrNoValue,
 		},
 		{
 			name: "add rejects an invalid type",
@@ -180,7 +180,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrMalformedType,
+			wantErr: ErrInvalidType,
 		},
 		{
 			name:   "add rejects an invalid target",
@@ -190,7 +190,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 		{
 			name: "show rejects a path deeper than a section",
@@ -199,7 +199,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 		{
 			name: "get requires a path beyond the configuration",
@@ -208,7 +208,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrMalformedPath,
+			wantErr: ErrInvalidPath,
 		},
 	}
 
@@ -227,7 +227,6 @@ func Test_UCI_Unit(t *testing.T) {
 			err := tt.run(t, u)
 
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, ErrInvalidArgument)
 				require.ErrorIs(t, err, tt.wantErr)
 				require.Empty(t, fake.calls, "uci must not be invoked when validation fails")
 
@@ -395,7 +394,7 @@ func Test_wrapError_Unit(t *testing.T) {
 		})
 	}
 
-	t.Run("unknown errors are wrapped and preserved", func(t *testing.T) {
+	t.Run("unknown errors are preserved", func(t *testing.T) {
 		t.Parallel()
 
 		base := errors.New("boom")
@@ -403,7 +402,7 @@ func Test_wrapError_Unit(t *testing.T) {
 		err := wrapError(base)
 
 		require.ErrorIs(t, err, base)
-		require.EqualError(t, err, "uci: boom")
+		require.EqualError(t, err, "boom")
 	})
 }
 
