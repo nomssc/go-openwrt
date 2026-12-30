@@ -12,10 +12,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const (
-	protocol = "tcp"
-)
-
 // SSHConfig configures an [SSH] transport.
 type SSHConfig struct {
 	// User is the remote login name.
@@ -24,13 +20,10 @@ type SSHConfig struct {
 	Host string
 	// Port is the remote TCP port.
 	Port string
-
 	// Auth lists the authentication methods offered to the server.
 	Auth []ssh.AuthMethod
-
 	// Callback verifies the server host key. It must not be nil.
 	Callback ssh.HostKeyCallback
-
 	// Timeout bounds the initial TCP dial.
 	Timeout time.Duration
 }
@@ -38,13 +31,15 @@ type SSHConfig struct {
 // SSH runs commands over a single SSH connection. It is safe for concurrent use
 // and must be closed with [SSH.Close] when no longer needed.
 type SSH struct {
-	c *ssh.Client
+	cryptossh *ssh.Client
 }
 
 // NewSSH connects to the configured server and returns a transport bound to it.
 // The connection stays open until [SSH.Close] is called.
 func NewSSH(config SSHConfig) (*SSH, error) {
-	client, err := ssh.Dial(
+	const protocol = "tcp"
+
+	cryptossh, err := ssh.Dial(
 		protocol,
 		net.JoinHostPort(config.Host, config.Port),
 		&ssh.ClientConfig{
@@ -58,7 +53,7 @@ func NewSSH(config SSHConfig) (*SSH, error) {
 		return nil, err
 	}
 
-	return &SSH{c: client}, nil
+	return &SSH{cryptossh: cryptossh}, nil
 }
 
 // Query runs command with arguments and returns its trimmed standard output.
@@ -70,15 +65,27 @@ func (s *SSH) Query(command string, arguments []string) (string, error) {
 // output. The command is killed when ctx is done, in which case the returned
 // error wraps [context.Context.Err].
 func (s *SSH) QueryContext(ctx context.Context, command string, arguments []string) (string, error) {
+	const wait = time.Second * 2
+
 	if strings.TrimSpace(command) == "" {
-		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrEmptyCommand)
+		return "", ErrNoCommand
 	}
 
-	session, err := s.c.NewSession()
+	session, err := s.cryptossh.NewSession()
 	if err != nil {
 		return "", err
 	}
-	defer session.Close()
+	defer func() {
+		_ = session.Close()
+	}()
+
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = stdin.Close()
+	}()
 
 	var stdout, stderr bytes.Buffer
 
@@ -91,8 +98,10 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 	}
 
 	complete := make(chan error, 1)
+	done := make(chan struct{})
 
 	go func() {
+		defer close(done)
 		defer close(complete)
 
 		complete <- session.Wait()
@@ -100,7 +109,13 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 
 	select {
 	case <-ctx.Done():
-		_ = session.Signal(ssh.SIGKILL)
+		_ = stdin.Close()
+
+		select {
+		case <-time.After(wait):
+			_ = session.Close()
+		case <-done:
+		}
 
 		return "", ctx.Err()
 	case err := <-complete:
@@ -124,25 +139,51 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 }
 
 func buildCommand(command string, arguments []string) string {
+	const prefix = "if command -v setsid >/dev/null 2>&1; then exec setsid "
+
+	quote := func(argument string) string {
+		return "'" + strings.ReplaceAll(argument, "'", `'\''`) + "'"
+	}
+
 	var b strings.Builder
 
 	b.WriteString(command)
 
 	for _, argument := range arguments {
-		b.WriteString(" '")
-		b.WriteString(strings.ReplaceAll(argument, "'", `'\''`))
-		b.WriteByte('\'')
+		b.WriteByte(' ')
+		b.WriteString(quote(argument))
 	}
 
-	return b.String()
+	script := `mode=$2
+cmd=
+kill_cmd() {
+	if [ "$mode" = group ]; then
+		kill -KILL "-$$" 2>/dev/null
+	elif [ -n "$cmd" ]; then
+		kill -KILL "$cmd" 2>/dev/null
+	fi
+}
+trap kill_cmd HUP INT TERM
+exec 3<&0
+sh -c "$1" </dev/null 3<&- &
+cmd=$!
+(
+	while read -r line <&3; do :; done
+	kill_cmd
+) >/dev/null 2>&1 <&3 &
+watcher=$!
+wait "$cmd"
+status=$?
+kill "$watcher" 2>/dev/null
+wait "$watcher" 2>/dev/null
+exit "$status"`
+
+	in := "sh -c " + quote(script) + " sh " + quote(b.String()) + " "
+
+	return prefix + in + "group; else exec " + in + "pid; fi"
 }
 
 // Close closes the underlying SSH connection.
 func (s *SSH) Close() error {
-	err := s.c.Close()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return s.cryptossh.Close()
 }

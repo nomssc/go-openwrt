@@ -1,58 +1,20 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
-
-func Test_buildCommand_Unit(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		command   string
-		arguments []string
-		want      string
-	}{
-		{name: "no arguments", command: "uci", arguments: nil, want: "uci"},
-		{name: "single argument", command: "uci", arguments: []string{"show"}, want: "uci 'show'"},
-		{
-			name:      "several arguments",
-			command:   "uci",
-			arguments: []string{"show", "network.lan"},
-			want:      "uci 'show' 'network.lan'",
-		},
-		{name: "empty argument", command: "uci", arguments: []string{""}, want: "uci ''"},
-		{
-			name:      "argument with spaces",
-			command:   "echo",
-			arguments: []string{"My Wifi"},
-			want:      "echo 'My Wifi'",
-		},
-		{
-			name:      "argument with an apostrophe",
-			command:   "echo",
-			arguments: []string{"it's"},
-			want:      `echo 'it'\''s'`,
-		},
-		{
-			name:      "shell metacharacters are quoted",
-			command:   "echo",
-			arguments: []string{"; rm -rf /"},
-			want:      "echo '; rm -rf /'",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			require.Equal(t, tt.want, buildCommand(tt.command, tt.arguments))
-		})
-	}
-}
 
 func Test_SSH_QueryContext_Unit(t *testing.T) {
 	t.Parallel()
@@ -61,6 +23,150 @@ func Test_SSH_QueryContext_Unit(t *testing.T) {
 	// needed.
 	_, err := (&SSH{}).QueryContext(context.Background(), "  ", []string{"show"})
 
-	require.ErrorIs(t, err, ErrInvalidArgument)
-	require.ErrorIs(t, err, ErrEmptyCommand)
+	require.ErrorIs(t, err, ErrNoCommand)
+}
+
+func Test_buildCommand_Unit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		command         string
+		arguments       []string
+		want            string
+		wantErrText     string
+		wantErrContains string
+	}{
+		// Success
+		{
+			name:      "returns stdout",
+			command:   "sh",
+			arguments: []string{"-c", "printf hi"},
+			want:      "hi",
+		},
+		{
+			name:      "preserves arguments with spaces and quotes",
+			command:   "sh",
+			arguments: []string{"-c", `printf '%s' "$1"`, "sh", "it's fine"},
+			want:      "it's fine",
+		},
+
+		// Errors
+		{
+			name:        "preserves stderr and exit status",
+			command:     "sh",
+			arguments:   []string{"-c", "echo boom >&2; exit 3"},
+			wantErrText: "boom",
+		},
+		{
+			name:            "preserves exit status without stderr",
+			command:         "sh",
+			arguments:       []string{"-c", "exit 3"},
+			wantErrContains: "exit status 3",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.Command("sh", "-c", buildCommand(tt.command, tt.arguments))
+
+			var stdout, stderr bytes.Buffer
+
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+
+			stdin, err := cmd.StdinPipe()
+			require.NoError(t, err)
+
+			require.NoError(t, cmd.Start())
+
+			err = cmd.Wait()
+			_ = stdin.Close()
+
+			if tt.wantErrText != "" || tt.wantErrContains != "" {
+				require.Error(t, err)
+
+				if tt.wantErrText != "" {
+					require.Equal(t, tt.wantErrText, strings.TrimSpace(stderr.String()))
+				}
+
+				if tt.wantErrContains != "" {
+					require.ErrorContains(t, err, tt.wantErrContains)
+				}
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, stdout.String())
+		})
+	}
+}
+
+func Test_buildCommand_Cancel_Unit(t *testing.T) {
+	t.Parallel()
+
+	childFile := filepath.Join(t.TempDir(), "child.pid")
+
+	cmd := exec.Command(
+		"sh",
+		"-c",
+		buildCommand("sh", []string{"-c", `sleep 30 & echo $! > "$1"; wait`, "sh", childFile}),
+	)
+
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+
+	require.NoError(t, cmd.Start())
+
+	t.Cleanup(func() {
+		_ = stdin.Close()
+
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+
+	var childPID int
+
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(childFile)
+		if err != nil {
+			return false
+		}
+
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 0 {
+			return false
+		}
+
+		childPID = pid
+
+		return true
+	}, 2*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, stdin.Close())
+
+	complete := make(chan error, 1)
+
+	go func() {
+		complete <- cmd.Wait()
+	}()
+
+	select {
+	case err := <-complete:
+		require.Error(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("wrapped command did not exit after stdin was closed")
+	}
+
+	if _, err := exec.LookPath("setsid"); err == nil {
+		require.Eventually(t, func() bool {
+			return errors.Is(syscall.Kill(childPID, 0), syscall.ESRCH)
+		}, 2*time.Second, 20*time.Millisecond)
+	} else {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+	}
 }

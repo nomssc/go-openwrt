@@ -57,7 +57,7 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 		{
 			name:      "rejects an empty command",
 			command:   func(t *testing.T) string { t.Helper(); return " " },
-			wantErrIs: []error{ErrInvalidArgument, ErrEmptyCommand},
+			wantErrIs: []error{ErrNoCommand},
 		},
 		{
 			name:      "returns the context error when cancelled",

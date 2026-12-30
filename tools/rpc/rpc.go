@@ -14,8 +14,6 @@ package rpc
 import "errors"
 
 var (
-	// ErrInvalidArgument reports an argument that failed validation.
-	ErrInvalidArgument = errors.New("invalid argument")
-	// ErrEmptyCommand reports a command that is empty or whitespace only.
-	ErrEmptyCommand = errors.New("no command")
+	// ErrNoCommand reports a command that is empty or whitespace only.
+	ErrNoCommand = errors.New("no command")
 )
