@@ -427,6 +427,6 @@ func wrapError(err error) error {
 		return fmt.Errorf("%s: %w", module, ErrUtilityNotInstalled)
 
 	default:
-		return fmt.Errorf("%s: process failed (%w)", module, err)
+		return err
 	}
 }

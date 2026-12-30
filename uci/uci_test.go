@@ -402,7 +402,7 @@ func Test_wrapError_Unit(t *testing.T) {
 		err := wrapError(base)
 
 		require.ErrorIs(t, err, base)
-		require.EqualError(t, err, "go-uci: process failed (boom)")
+		require.EqualError(t, err, "boom")
 	})
 }
 

@@ -85,19 +85,19 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 			name:        "reports stderr on a non-zero exit",
 			command:     shellPath,
 			arguments:   []string{"-c", "echo boom >&2; exit 3"},
-			wantErrText: "go-rpc: process failed (boom)",
+			wantErrText: "go-rpc: query failed (boom)",
 		},
 		{
 			name:            "reports the exit status without stderr",
 			command:         shellPath,
 			arguments:       []string{"-c", "exit 3"},
-			wantErrContains: "go-rpc: process failed (exit status 3)",
+			wantErrContains: "go-rpc: query failed (exit status 3)",
 		},
 		{
 			name:        "treats exit code 127 as a process failure",
 			command:     shellPath,
 			arguments:   []string{"-c", "exit 127"},
-			wantErrText: "go-rpc: process failed (exit status 127)",
+			wantErrText: "go-rpc: query failed (exit status 127)",
 		},
 	}
 
