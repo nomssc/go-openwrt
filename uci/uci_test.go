@@ -129,49 +129,49 @@ func Test_UCI_Unit(t *testing.T) {
 			run: func(t *testing.T, u *UCI) error {
 				return u.CommitContext(testContext(t), "la-n")
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "revert rejects an invalid path",
 			run: func(t *testing.T, u *UCI) error {
 				return u.RevertContext(testContext(t), "la-n")
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "delete requires a path beyond the configuration",
 			run: func(t *testing.T, u *UCI) error {
 				return u.DeleteContext(testContext(t))
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "set requires a section and an option",
 			run: func(t *testing.T, u *UCI) error {
 				return u.SetContext(testContext(t), "static", "lan")
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "set rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
 				return u.SetContext(testContext(t), " ", "lan", "proto")
 			},
-			wantErr: ErrNoValue,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "add list rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
 				return u.AddListContext(testContext(t), "", "lan", "dns")
 			},
-			wantErr: ErrNoValue,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "delete list rejects an empty value",
 			run: func(t *testing.T, u *UCI) error {
 				return u.DeleteListContext(testContext(t), "\t", "lan", "dns")
 			},
-			wantErr: ErrNoValue,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "add rejects an invalid type",
@@ -180,7 +180,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrInvalidType,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name:   "add rejects an invalid target",
@@ -190,7 +190,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "show rejects a path deeper than a section",
@@ -199,7 +199,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 		{
 			name: "get requires a path beyond the configuration",
@@ -208,7 +208,7 @@ func Test_UCI_Unit(t *testing.T) {
 
 				return err
 			},
-			wantErr: ErrInvalidPath,
+			wantErr: ErrArgumentsMalformed,
 		},
 	}
 
@@ -272,12 +272,12 @@ func Test_UCI_ShowContext_Unit(t *testing.T) {
 		{
 			name:    "reports unparsable output",
 			stdout:  "not a config",
-			wantErr: ErrCantConvert,
+			wantErr: ErrContentsDamaged,
 		},
 		{
 			name:    "maps a caller error",
 			err:     errors.New("uci: Entry not found"),
-			wantErr: ErrNotFound,
+			wantErr: ErrPathNotFound,
 		},
 	}
 
@@ -338,13 +338,13 @@ func Test_UCI_GetContext_Unit(t *testing.T) {
 			name:    "reports an unparsable section type",
 			stdout:  "inter-face",
 			path:    []string{"lan"},
-			wantErr: ErrCantConvert,
+			wantErr: ErrContentsDamaged,
 		},
 		{
 			name:    "reports an empty option",
 			stdout:  "",
 			path:    []string{"lan", "dns"},
-			wantErr: ErrCantConvert,
+			wantErr: ErrContentsDamaged,
 		},
 	}
 
@@ -379,11 +379,11 @@ func Test_wrapError_Unit(t *testing.T) {
 		want error
 	}{
 		// known uci errors
-		{name: "out of memory", in: "uci: Out of memory", want: ErrOutOfMemory},
-		{name: "invalid argument", in: "uci: Invalid argument", want: ErrBadSyntax},
-		{name: "io error", in: "uci: I/O error", want: ErrPermissionDenied},
-		{name: "parse error", in: "uci: Parse error", want: ErrDamagedFile},
-		{name: "entry not found", in: "uci: Entry not found", want: ErrNotFound},
+		{name: "out of memory", in: "uci: Out of memory", want: ErrMemoryRanDry},
+		{name: "invalid argument", in: "uci: Invalid argument", want: ErrArgumentsMalformed},
+		{name: "io error", in: "uci: I/O error", want: ErrPermissionsMissed},
+		{name: "parse error", in: "uci: Parse error", want: ErrContentsDamaged},
+		{name: "entry not found", in: "uci: Entry not found", want: ErrPathNotFound},
 	}
 
 	for _, tt := range tests {
@@ -402,7 +402,7 @@ func Test_wrapError_Unit(t *testing.T) {
 		err := wrapError(base)
 
 		require.ErrorIs(t, err, base)
-		require.EqualError(t, err, "boom")
+		require.EqualError(t, err, "go-uci: process failed (boom)")
 	})
 }
 

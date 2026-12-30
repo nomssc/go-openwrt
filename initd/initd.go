@@ -20,12 +20,15 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const binary = "/etc/init.d"
+const (
+	module = "go-initd"
+	binary = "/etc/init.d"
+)
 
 var (
-	// ErrInvalidPath is reported when the service name contains characters
+	// ErrArgumentsMalformed is reported when the service name contains characters
 	// outside the accepted set.
-	ErrInvalidPath = errors.New("invalid path")
+	ErrArgumentsMalformed = errors.New("arguments are malformed")
 )
 
 // Caller runs an external command and returns its trimmed standard output.
@@ -147,7 +150,7 @@ func (i *InitD) Disable() error {
 // StartContext starts the service.
 func (i *InitD) StartContext(ctx context.Context) error {
 	if !validation.IsValidKey(i.target) {
-		return fmt.Errorf("%w: %s", ErrInvalidPath, []string{i.target})
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := i.remote.QueryContext(
@@ -156,7 +159,7 @@ func (i *InitD) StartContext(ctx context.Context) error {
 		[]string{"start"},
 	)
 	if err != nil {
-		return err
+		return wrapError(err)
 	}
 
 	return nil
@@ -165,7 +168,7 @@ func (i *InitD) StartContext(ctx context.Context) error {
 // StopContext stops the service.
 func (i *InitD) StopContext(ctx context.Context) error {
 	if !validation.IsValidKey(i.target) {
-		return fmt.Errorf("%w: %s", ErrInvalidPath, []string{i.target})
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := i.remote.QueryContext(
@@ -174,7 +177,7 @@ func (i *InitD) StopContext(ctx context.Context) error {
 		[]string{"stop"},
 	)
 	if err != nil {
-		return err
+		return wrapError(err)
 	}
 
 	return nil
@@ -183,7 +186,7 @@ func (i *InitD) StopContext(ctx context.Context) error {
 // RestartContext restarts the service.
 func (i *InitD) RestartContext(ctx context.Context) error {
 	if !validation.IsValidKey(i.target) {
-		return fmt.Errorf("%w: %s", ErrInvalidPath, []string{i.target})
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := i.remote.QueryContext(
@@ -192,7 +195,7 @@ func (i *InitD) RestartContext(ctx context.Context) error {
 		[]string{"restart"},
 	)
 	if err != nil {
-		return err
+		return wrapError(err)
 	}
 
 	return nil
@@ -201,7 +204,7 @@ func (i *InitD) RestartContext(ctx context.Context) error {
 // EnableContext enables the service so it starts automatically on boot.
 func (i *InitD) EnableContext(ctx context.Context) error {
 	if !validation.IsValidKey(i.target) {
-		return fmt.Errorf("%w: %s", ErrInvalidPath, []string{i.target})
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := i.remote.QueryContext(
@@ -210,7 +213,7 @@ func (i *InitD) EnableContext(ctx context.Context) error {
 		[]string{"enable"},
 	)
 	if err != nil {
-		return err
+		return wrapError(err)
 	}
 
 	return nil
@@ -220,7 +223,7 @@ func (i *InitD) EnableContext(ctx context.Context) error {
 // boot.
 func (i *InitD) DisableContext(ctx context.Context) error {
 	if !validation.IsValidKey(i.target) {
-		return fmt.Errorf("%w: %s", ErrInvalidPath, []string{i.target})
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := i.remote.QueryContext(
@@ -229,8 +232,15 @@ func (i *InitD) DisableContext(ctx context.Context) error {
 		[]string{"disable"},
 	)
 	if err != nil {
-		return err
+		return wrapError(err)
 	}
 
 	return nil
+}
+
+func wrapError(err error) error {
+	switch {
+	default:
+		return fmt.Errorf("%s: process failed (%w)", module, err)
+	}
 }

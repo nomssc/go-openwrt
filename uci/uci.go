@@ -23,35 +23,25 @@ import (
 )
 
 const (
+	module    = "go-uci"
 	binary    = "uci"
 	delimiter = "\x1f"
 )
 
 var (
-	// ErrInvalidPath is reported when a path has the wrong number of segments
-	// or contains characters outside the accepted set.
-	ErrInvalidPath = errors.New("invalid path")
-	// ErrInvalidType is reported when a section type contains characters outside
-	// the accepted set.
-	ErrInvalidType = errors.New("invalid type")
-	// ErrNoValue is reported when a value is empty or whitespace only.
-	ErrNoValue = errors.New("no value")
-	// ErrOutOfMemory is reported when uci runs out of memory.
-	ErrOutOfMemory = errors.New("out of memory")
-	// ErrBadSyntax is reported when uci rejects a command as invalid.
-	ErrBadSyntax = errors.New("bad syntax")
-	// ErrPermissionDenied is reported when a configuration file cannot be read
+	// ErrArgumentsMalformed is reported when uci rejects a command as invalid.
+	ErrArgumentsMalformed = errors.New("arguments are malformed")
+	// ErrMemoryRanDry is reported when uci runs out of memory.
+	ErrMemoryRanDry = errors.New("memory has ran dry")
+	// ErrPermissionsMissed is reported when a configuration file cannot be read
 	// or written.
-	ErrPermissionDenied = errors.New("permission denied")
-	// ErrDamagedFile is reported when a configuration file is damaged and cannot
+	ErrPermissionsMissed = errors.New("permissions are missed")
+	// ErrContentsDamaged is reported when a configuration file is damaged and cannot
 	// be parsed.
-	ErrDamagedFile = errors.New("damaged file")
-	// ErrNotFound is reported when the requested configuration, section, or
+	ErrContentsDamaged = errors.New("contents are damaged")
+	// ErrPathNotFound is reported when the requested configuration, section, or
 	// option does not exist.
-	ErrNotFound = errors.New("not found")
-	// ErrCantConvert is reported when uci output cannot be parsed into the
-	// expected model.
-	ErrCantConvert = errors.New("can't convert")
+	ErrPathNotFound = errors.New("path not found")
 )
 
 // Caller runs an external command and returns its trimmed standard output.
@@ -196,7 +186,7 @@ func (u *UCI) CommitContext(ctx context.Context, path ...string) error {
 	p := append([]string{u.target}, path...)
 
 	if !validation.IsValidPath(p) {
-		return fmt.Errorf("%w: %v", ErrInvalidPath, p)
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := u.remote.QueryContext(
@@ -219,7 +209,7 @@ func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
 	p := append([]string{u.target}, path...)
 
 	if !validation.IsValidPath(p) {
-		return fmt.Errorf("%w: %v", ErrInvalidPath, p)
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := u.remote.QueryContext(
@@ -239,12 +229,8 @@ func (u *UCI) RevertContext(ctx context.Context, path ...string) error {
 // AddContext creates a new anonymous section of type tt and returns its
 // generated name.
 func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
-	if !validation.IsValidKey(u.target) {
-		return "", fmt.Errorf("%w: %v", ErrInvalidPath, []string{u.target})
-	}
-
-	if !validation.IsValidType(tt) {
-		return "", fmt.Errorf("%w: %s", ErrInvalidType, tt)
+	if !validation.IsValidKey(u.target) || !validation.IsValidType(tt) {
+		return "", fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	raw, err := u.remote.QueryContext(
@@ -259,7 +245,7 @@ func (u *UCI) AddContext(ctx context.Context, tt string) (string, error) {
 
 	list, ok := toList(raw)
 	if !ok {
-		return "", ErrCantConvert
+		return "", fmt.Errorf("%s: %w", module, ErrContentsDamaged)
 	}
 
 	return strings.Join(list, ""), nil
@@ -271,7 +257,7 @@ func (u *UCI) DeleteContext(ctx context.Context, path ...string) error {
 	p := append([]string{u.target}, path...)
 
 	if len(p) < 2 || !validation.IsValidPath(p) {
-		return fmt.Errorf("%w: %v", ErrInvalidPath, p)
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := u.remote.QueryContext(
@@ -293,12 +279,8 @@ func (u *UCI) DeleteContext(ctx context.Context, path ...string) error {
 func (u *UCI) SetContext(ctx context.Context, value string, path ...string) error {
 	p := append([]string{u.target}, path...)
 
-	if len(p) != 3 || !validation.IsValidPath(p) {
-		return fmt.Errorf("%w: %v", ErrInvalidPath, p)
-	}
-
-	if strings.TrimSpace(value) == "" {
-		return ErrNoValue
+	if (len(p) != 3 || !validation.IsValidPath(p)) || strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := u.remote.QueryContext(
@@ -320,12 +302,8 @@ func (u *UCI) SetContext(ctx context.Context, value string, path ...string) erro
 func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) error {
 	p := append([]string{u.target}, path...)
 
-	if len(p) != 3 || !validation.IsValidPath(p) {
-		return fmt.Errorf("%w: %v", ErrInvalidPath, p)
-	}
-
-	if strings.TrimSpace(value) == "" {
-		return ErrNoValue
+	if (len(p) != 3 || !validation.IsValidPath(p)) || strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := u.remote.QueryContext(
@@ -347,12 +325,8 @@ func (u *UCI) AddListContext(ctx context.Context, value string, path ...string) 
 func (u *UCI) DeleteListContext(ctx context.Context, value string, path ...string) error {
 	p := append([]string{u.target}, path...)
 
-	if len(p) != 3 || !validation.IsValidPath(p) {
-		return fmt.Errorf("%w: %v", ErrInvalidPath, p)
-	}
-
-	if strings.TrimSpace(value) == "" {
-		return ErrNoValue
+	if (len(p) != 3 || !validation.IsValidPath(p)) || strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	_, err := u.remote.QueryContext(
@@ -376,7 +350,7 @@ func (u *UCI) ShowContext(ctx context.Context, path ...string) (Config, error) {
 	p := append([]string{u.target}, path...)
 
 	if len(p) > 2 || !validation.IsValidPath(p) {
-		return Config{}, fmt.Errorf("%w: %v", ErrInvalidPath, p)
+		return Config{}, fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	raw, err := u.remote.QueryContext(
@@ -393,7 +367,7 @@ func (u *UCI) ShowContext(ctx context.Context, path ...string) (Config, error) {
 
 	config, ok := toConfig(raw)
 	if !ok {
-		return Config{}, ErrCantConvert
+		return Config{}, fmt.Errorf("%s: %w", module, ErrContentsDamaged)
 	}
 
 	return config, nil
@@ -407,7 +381,7 @@ func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) 
 	p := append([]string{u.target}, path...)
 
 	if len(p) < 2 || !validation.IsValidPath(p) {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidPath, p)
+		return nil, fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	raw, err := u.remote.QueryContext(
@@ -426,14 +400,14 @@ func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) 
 	case 2:
 		tt, ok := toType(raw)
 		if !ok {
-			return nil, ErrCantConvert
+			return nil, fmt.Errorf("%s: %w", module, ErrContentsDamaged)
 		}
 
 		return []string{tt}, nil
 	default:
 		list, ok := toList(raw)
 		if !ok {
-			return nil, ErrCantConvert
+			return nil, fmt.Errorf("%s: %w", module, ErrContentsDamaged)
 		}
 
 		return list, nil
@@ -443,16 +417,16 @@ func (u *UCI) GetContext(ctx context.Context, path ...string) ([]string, error) 
 func wrapError(err error) error {
 	switch {
 	case strings.Contains(err.Error(), "uci: Out of memory"):
-		return ErrOutOfMemory
+		return fmt.Errorf("%s: %w", module, ErrMemoryRanDry)
 	case strings.Contains(err.Error(), "uci: Invalid argument"):
-		return ErrBadSyntax
+		return fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	case strings.Contains(err.Error(), "uci: I/O error"):
-		return ErrPermissionDenied
+		return fmt.Errorf("%s: %w", module, ErrPermissionsMissed)
 	case strings.Contains(err.Error(), "uci: Parse error"):
-		return ErrDamagedFile
+		return fmt.Errorf("%s: %w", module, ErrContentsDamaged)
 	case strings.Contains(err.Error(), "uci: Entry not found"):
-		return ErrNotFound
+		return fmt.Errorf("%s: %w", module, ErrPathNotFound)
 	default:
-		return err
+		return fmt.Errorf("%s: process failed (%w)", module, err)
 	}
 }

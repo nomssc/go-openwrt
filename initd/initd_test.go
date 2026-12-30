@@ -98,25 +98,25 @@ func Test_InitD_Unit(t *testing.T) {
 			name:      "rejects an empty name",
 			target:    "",
 			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
-			wantErrIs: []error{ErrInvalidPath},
+			wantErrIs: []error{ErrArgumentsMalformed},
 		},
 		{
 			name:      "rejects a dash",
 			target:    "pass-wall",
 			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
-			wantErrIs: []error{ErrInvalidPath},
+			wantErrIs: []error{ErrArgumentsMalformed},
 		},
 		{
 			name:      "rejects a space",
 			target:    "pass wall",
 			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
-			wantErrIs: []error{ErrInvalidPath},
+			wantErrIs: []error{ErrArgumentsMalformed},
 		},
 		{
 			name:      "rejects a path separator",
 			target:    "../passwall",
 			run:       func(ctx context.Context, i *InitD) error { return i.StartContext(ctx) },
-			wantErrIs: []error{ErrInvalidPath},
+			wantErrIs: []error{ErrArgumentsMalformed},
 		},
 
 		// caller failures
