@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Default runs commands on the local machine.
@@ -26,8 +28,10 @@ func (d *Default) Query(command string, arguments []string) (string, error) {
 // output. The process is killed when ctx is done, in which case the returned
 // error wraps [context.Context.Err].
 func (d *Default) QueryContext(ctx context.Context, command string, arguments []string) (string, error) {
+	const wait = time.Second * 2
+
 	if strings.TrimSpace(command) == "" {
-		return "", fmt.Errorf("%w, %w", ErrInvalidArgument, ErrEmptyCommand)
+		return "", ErrNoCommand
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -35,25 +39,36 @@ func (d *Default) QueryContext(ctx context.Context, command string, arguments []
 	c := exec.CommandContext(ctx, command, arguments...)
 	c.Stdout = &stdout
 	c.Stderr = &stderr
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error {
+		if c.Process == nil {
+			return nil
+		}
+
+		return syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+	}
+	c.WaitDelay = wait
 
 	err := c.Run()
 	if err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return "", ctx.Err()
+		case errors.Is(err, exec.ErrWaitDelay):
+		default:
+			var xerr *exec.ExitError
+
+			if !errors.As(err, &xerr) {
+				return "", err
+			}
+
+			message := strings.TrimSpace(stderr.String())
+			if message == "" {
+				message = xerr.String()
+			}
+
+			return "", fmt.Errorf("%s", message)
 		}
-
-		var xerr *exec.ExitError
-
-		if !errors.As(err, &xerr) {
-			return "", err
-		}
-
-		message := strings.TrimSpace(stderr.String())
-		if message == "" {
-			message = xerr.String()
-		}
-
-		return "", fmt.Errorf("%s", message)
 	}
 
 	return strings.TrimSpace(stdout.String()), nil
