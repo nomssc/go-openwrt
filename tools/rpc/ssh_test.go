@@ -23,7 +23,8 @@ func Test_SSH_QueryContext_Unit(t *testing.T) {
 	// needed.
 	_, err := (&SSH{}).QueryContext(context.Background(), "  ", []string{"show"})
 
-	require.ErrorIs(t, err, ErrNoCommand)
+	require.ErrorIs(t, err, ErrArgumentsMalformed)
+	require.EqualError(t, err, "go-rpc: arguments are malformed")
 }
 
 func Test_buildCommand_Unit(t *testing.T) {

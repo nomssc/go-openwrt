@@ -68,12 +68,12 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 	const wait = time.Second * 2
 
 	if strings.TrimSpace(command) == "" {
-		return "", ErrNoCommand
+		return "", fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	session, err := s.cryptossh.NewSession()
 	if err != nil {
-		return "", err
+		return "", s.wrapError(err, "")
 	}
 	defer func() {
 		_ = session.Close()
@@ -81,7 +81,7 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 
 	stdin, err := session.StdinPipe()
 	if err != nil {
-		return "", err
+		return "", s.wrapError(err, "")
 	}
 	defer func() {
 		_ = stdin.Close()
@@ -94,7 +94,7 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 
 	err = session.Start(buildCommand(command, arguments))
 	if err != nil {
-		return "", err
+		return "", s.wrapError(err, "")
 	}
 
 	complete := make(chan error, 1)
@@ -117,21 +117,10 @@ func (s *SSH) QueryContext(ctx context.Context, command string, arguments []stri
 		case <-done:
 		}
 
-		return "", ctx.Err()
+		return "", s.wrapError(ctx.Err(), "")
 	case err := <-complete:
 		if err != nil {
-			var xerr *ssh.ExitError
-
-			if !errors.As(err, &xerr) {
-				return "", err
-			}
-
-			message := strings.TrimSpace(stderr.String())
-			if message == "" {
-				message = xerr.String()
-			}
-
-			return "", fmt.Errorf("%s", message)
+			return "", s.wrapError(err, stderr.String())
 		}
 
 		return strings.TrimSpace(stdout.String()), nil
@@ -186,4 +175,23 @@ exit "$status"`
 // Close closes the underlying SSH connection.
 func (s *SSH) Close() error {
 	return s.cryptossh.Close()
+}
+
+func (s *SSH) wrapError(err error, stderr string) error {
+	var xerr *ssh.ExitError
+
+	if !errors.As(err, &xerr) {
+		return fmt.Errorf("%s: query failed (%w)", module, err)
+	}
+
+	if xerr.ExitStatus() == 127 {
+		return fmt.Errorf("%s: %w", module, ErrUtilityNotInstalled)
+	}
+
+	message := strings.TrimSpace(stderr)
+	if message == "" {
+		message = xerr.String()
+	}
+
+	return fmt.Errorf("%s: query failed (%s)", module, message)
 }
