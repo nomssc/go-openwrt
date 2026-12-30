@@ -13,7 +13,12 @@ package rpc
 
 import "errors"
 
+const module = "go-rpc"
+
 var (
-	// ErrNoCommand reports a command that is empty or whitespace only.
-	ErrNoCommand = errors.New("no command")
+	// ErrArgumentsMalformed is reported when a command is empty or whitespace
+	// only.
+	ErrArgumentsMalformed = errors.New("arguments are malformed")
+	// ErrUtilityNotInstalled is reported when the requested utility is not available.
+	ErrUtilityNotInstalled = errors.New("utility is not installed")
 )

@@ -2,8 +2,8 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,7 +43,6 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 		wantErrIs       []error
 		wantErrText     string
 		wantErrContains string
-		wantExecError   bool
 	}{
 		// valid calls
 		{
@@ -55,9 +54,10 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 
 		// invalid calls and failures
 		{
-			name:      "rejects an empty command",
-			command:   func(t *testing.T) string { t.Helper(); return " " },
-			wantErrIs: []error{ErrNoCommand},
+			name:        "rejects an empty command",
+			command:     func(t *testing.T) string { t.Helper(); return " " },
+			wantErrIs:   []error{ErrArgumentsMalformed},
+			wantErrText: "go-rpc: arguments are malformed",
 		},
 		{
 			name:      "returns the context error when cancelled",
@@ -67,21 +67,37 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 			wantErrIs: []error{context.Canceled},
 		},
 		{
-			name:          "returns the start error for a missing binary",
-			command:       func(t *testing.T) string { t.Helper(); return "definitely-not-a-real-binary" },
-			wantExecError: true,
+			name:        "reports a missing utility",
+			command:     func(t *testing.T) string { t.Helper(); return "definitely-not-a-real-binary" },
+			wantErrIs:   []error{ErrUtilityNotInstalled},
+			wantErrText: "go-rpc: utility is not installed",
+		},
+		{
+			name: "reports a missing utility path",
+			command: func(t *testing.T) string {
+				t.Helper()
+
+				return filepath.Join(t.TempDir(), "missing")
+			},
+			wantErrIs: []error{ErrUtilityNotInstalled},
 		},
 		{
 			name:        "reports stderr on a non-zero exit",
 			command:     shellPath,
 			arguments:   []string{"-c", "echo boom >&2; exit 3"},
-			wantErrText: "boom",
+			wantErrText: "go-rpc: process failed (boom)",
 		},
 		{
 			name:            "reports the exit status without stderr",
 			command:         shellPath,
 			arguments:       []string{"-c", "exit 3"},
-			wantErrContains: "exit status 3",
+			wantErrContains: "go-rpc: process failed (exit status 3)",
+		},
+		{
+			name:        "treats exit code 127 as a process failure",
+			command:     shellPath,
+			arguments:   []string{"-c", "exit 127"},
+			wantErrText: "go-rpc: process failed (exit status 127)",
 		},
 	}
 
@@ -100,7 +116,7 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 
 			got, err := NewDefault().QueryContext(ctx, tt.command(t), tt.arguments)
 
-			if len(tt.wantErrIs) != 0 || tt.wantErrText != "" || tt.wantErrContains != "" || tt.wantExecError {
+			if len(tt.wantErrIs) != 0 || tt.wantErrText != "" || tt.wantErrContains != "" {
 				require.Error(t, err)
 
 				for _, target := range tt.wantErrIs {
@@ -113,14 +129,6 @@ func Test_Default_QueryContext_Unit(t *testing.T) {
 
 				if tt.wantErrContains != "" {
 					require.ErrorContains(t, err, tt.wantErrContains)
-				}
-
-				if tt.wantExecError {
-					var exitErr *exec.ExitError
-					require.False(t, errors.As(err, &exitErr))
-
-					var execErr *exec.Error
-					require.True(t, errors.As(err, &execErr))
 				}
 
 				return

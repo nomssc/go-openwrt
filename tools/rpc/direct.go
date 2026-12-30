@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -31,7 +32,7 @@ func (d *Default) QueryContext(ctx context.Context, command string, arguments []
 	const wait = time.Second * 2
 
 	if strings.TrimSpace(command) == "" {
-		return "", ErrNoCommand
+		return "", fmt.Errorf("%s: %w", module, ErrArgumentsMalformed)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -53,21 +54,10 @@ func (d *Default) QueryContext(ctx context.Context, command string, arguments []
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:
-			return "", ctx.Err()
+			return "", d.wrapError(ctx.Err(), "")
 		case errors.Is(err, exec.ErrWaitDelay):
 		default:
-			var xerr *exec.ExitError
-
-			if !errors.As(err, &xerr) {
-				return "", err
-			}
-
-			message := strings.TrimSpace(stderr.String())
-			if message == "" {
-				message = xerr.String()
-			}
-
-			return "", fmt.Errorf("%s", message)
+			return "", d.wrapError(err, stderr.String())
 		}
 	}
 
@@ -77,4 +67,23 @@ func (d *Default) QueryContext(ctx context.Context, command string, arguments []
 // Close has nothing to release and always returns nil.
 func (d *Default) Close() error {
 	return nil
+}
+
+func (d *Default) wrapError(err error, stderr string) error {
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", module, ErrUtilityNotInstalled)
+	}
+
+	var xerr *exec.ExitError
+
+	if !errors.As(err, &xerr) {
+		return fmt.Errorf("%s: query failed (%w)", module, err)
+	}
+
+	message := strings.TrimSpace(stderr)
+	if message == "" {
+		message = xerr.String()
+	}
+
+	return fmt.Errorf("%s: query failed (%s)", module, message)
 }

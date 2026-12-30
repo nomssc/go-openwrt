@@ -41,7 +41,8 @@ var (
 	ErrContentsDamaged = errors.New("contents are damaged")
 	// ErrPathNotFound is reported when the requested configuration, section, or
 	// option does not exist.
-	ErrPathNotFound = errors.New("path not found")
+	ErrPathNotFound        = errors.New("path not found")
+	ErrUtilityNotInstalled = errors.New("utility is not installed")
 )
 
 // Caller runs an external command and returns its trimmed standard output.
@@ -127,12 +128,7 @@ func New(target string, remote ...Caller) *UCI {
 // Close releases the connection held by the UCI. The UCI must not be used after
 // Close returns.
 func (u *UCI) Close() error {
-	err := u.remote.Close()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return u.remote.Close()
 }
 
 // Commit is a no Context variation of [UCI.CommitContext].
@@ -426,6 +422,10 @@ func wrapError(err error) error {
 		return fmt.Errorf("%s: %w", module, ErrContentsDamaged)
 	case strings.Contains(err.Error(), "uci: Entry not found"):
 		return fmt.Errorf("%s: %w", module, ErrPathNotFound)
+
+	case errors.Is(err, rpc.ErrUtilityNotInstalled):
+		return fmt.Errorf("%s: %w", module, ErrUtilityNotInstalled)
+
 	default:
 		return fmt.Errorf("%s: process failed (%w)", module, err)
 	}

@@ -28,7 +28,8 @@ const (
 var (
 	// ErrArgumentsMalformed is reported when the service name contains characters
 	// outside the accepted set.
-	ErrArgumentsMalformed = errors.New("arguments are malformed")
+	ErrArgumentsMalformed  = errors.New("arguments are malformed")
+	ErrUtilityNotInstalled = errors.New("utility is not installed")
 )
 
 // Caller runs an external command and returns its trimmed standard output.
@@ -114,12 +115,7 @@ func New(target string, remote ...Caller) *InitD {
 // Close releases the connection held by the InitD. The InitD must not be used
 // after Close returns.
 func (i *InitD) Close() error {
-	err := i.remote.Close()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return i.remote.Close()
 }
 
 // Start is a no Context variation of [InitD.StartContext].
@@ -240,6 +236,8 @@ func (i *InitD) DisableContext(ctx context.Context) error {
 
 func wrapError(err error) error {
 	switch {
+	case errors.Is(err, rpc.ErrUtilityNotInstalled):
+		return fmt.Errorf("%s: %w", module, ErrUtilityNotInstalled)
 	default:
 		return fmt.Errorf("%s: process failed (%w)", module, err)
 	}
